@@ -54,33 +54,52 @@ Built with **Tauri, React, TypeScript, Tailwind CSS, SQLite, and a local ONNX/Ca
 
 ## Screenshots
 
-<img src="design/app/home.png" alt="Hive home view" width="88%"/>
-
-**Home:** Recents, favorites, "on this day", and continue-viewing rails with live library stats.
-
-<img src="design/app/gallery.png" alt="Hive gallery view" width="88%"/>
-
-**Gallery:** Paginated photo/video grid with folder filters and live indexing progress.
-
-<img src="design/app/search.png" alt="Hive search view" width="88%"/>
-
-**Search:** Exact and semantic (CLIP) search with filters and a gallery chat panel.
-
-<img src="design/app/people.png" alt="Hive people view" width="88%"/>
-
-**People:** Face clusters with rename and a per-person photo grid.
-
-<img src="design/app/places.png" alt="Hive places view" width="88%"/>
-
-**Places:** GPS-clustered map view of where photos were taken.
-
-<img src="design/app/collection.png" alt="Hive collections view" width="88%"/>
-
-**Collections:** Manual albums and rule-based smart views.
-
-<img src="design/app/explorer.png" alt="Hive explorer view" width="88%"/>
-
-**Explorer:** Real drive/folder browser for picking and watching folders.
+<table>
+  <thead>
+    <tr>
+      <th>View</th>
+      <th>Dark</th>
+      <th>Light</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Home</strong></td>
+      <td align="center"><img src="screenshots/dark_01_home.webp" alt="Hive Home (Dark)" width="360"/></td>
+      <td align="center"><img src="screenshots/light_01_home.webp" alt="Hive Home (Light)" width="360"/></td>
+    </tr>
+    <tr>
+      <td><strong>Gallery</strong></td>
+      <td align="center"><img src="screenshots/dark_02_gallery.webp" alt="Hive Gallery (Dark)" width="360"/></td>
+      <td align="center"><img src="screenshots/light_02_gallery.webp" alt="Hive Gallery (Light)" width="360"/></td>
+    </tr>
+    <tr>
+      <td><strong>Collections</strong></td>
+      <td align="center"><img src="screenshots/dark_03_collections.webp" alt="Hive Collections (Dark)" width="360"/></td>
+      <td align="center"><img src="screenshots/light_03_collections.webp" alt="Hive Collections (Light)" width="360"/></td>
+    </tr>
+    <tr>
+      <td><strong>People</strong></td>
+      <td align="center"><img src="screenshots/dark_04_people.webp" alt="Hive People (Dark)" width="360"/></td>
+      <td align="center"><img src="screenshots/light_04_people.webp" alt="Hive People (Light)" width="360"/></td>
+    </tr>
+    <tr>
+      <td><strong>Places</strong></td>
+      <td align="center"><img src="screenshots/dark_05_places.webp" alt="Hive Places (Dark)" width="360"/></td>
+      <td align="center"><img src="screenshots/light_05_places.webp" alt="Hive Places (Light)" width="360"/></td>
+    </tr>
+    <tr>
+      <td><strong>Explorer</strong></td>
+      <td align="center"><img src="screenshots/dark_06_explorer.webp" alt="Hive Explorer (Dark)" width="360"/></td>
+      <td align="center"><img src="screenshots/light_06_explorer.webp" alt="Hive Explorer (Light)" width="360"/></td>
+    </tr>
+    <tr>
+      <td><strong>Settings</strong></td>
+      <td align="center"><img src="screenshots/dark_07_settings.webp" alt="Hive Settings (Dark)" width="360"/></td>
+      <td align="center"><img src="screenshots/light_07_settings.webp" alt="Hive Settings (Light)" width="360"/></td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
