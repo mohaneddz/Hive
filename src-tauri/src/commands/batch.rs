@@ -437,7 +437,7 @@ pub fn compress_videos(
         }
         args.push(target.to_string_lossy().to_string());
 
-        match std::process::Command::new("ffmpeg").args(&args).output() {
+        match crate::thumbnails::ffmpeg_command().args(&args).output() {
             Ok(output) if output.status.success() => {
                 report.processed += 1;
                 report.bytes_before += metadata.len() as i64;

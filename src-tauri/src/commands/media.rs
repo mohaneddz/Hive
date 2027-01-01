@@ -1,16 +1,18 @@
 use crate::models::{ExifData, LibraryStats, MediaItem, MediaPage, PlaceCluster};
 use crate::state::AppState;
-use crate::{db, indexing, jobs, thumbnails};
+use crate::{db, indexing, jobs, scan, thumbnails};
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::{AppHandle, Manager, State};
 
 pub(crate) fn row_to_media_item(conn: &Connection, id: &str) -> rusqlite::Result<MediaItem> {
-    let mut item = conn.query_row(
+    let mut item = conn.prepare_cached(
         "SELECT id, folder_id, path, filename, hash, size, width, height, duration_ms,
                 mime_type, media_type, taken_at, created_at, modified_at, indexed_at,
                 is_favorite, is_trashed, trashed_at, is_hidden, is_archived, last_viewed_at,
                 title, description, taken_at_override, edited_at, nsfw_score
          FROM media_items WHERE id = ?1",
+    )?
+    .query_row(
         params![id],
         |r| {
             Ok(MediaItem {
@@ -47,10 +49,12 @@ pub(crate) fn row_to_media_item(conn: &Connection, id: &str) -> rusqlite::Result
     )?;
 
     item.exif = conn
-        .query_row(
+        .prepare_cached(
             "SELECT camera_make, camera_model, lens, iso, f_number, exposure_time,
                     focal_length, gps_lat, gps_lon
              FROM exif_data WHERE media_id = ?1",
+        )?
+        .query_row(
             params![id],
             |r| {
                 Ok(ExifData {
@@ -69,11 +73,8 @@ pub(crate) fn row_to_media_item(conn: &Connection, id: &str) -> rusqlite::Result
         .optional()?;
 
     item.thumbnail_path = conn
-        .query_row(
-            "SELECT path FROM thumbnails WHERE media_id = ?1 AND size = 'md'",
-            params![id],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT path FROM thumbnails WHERE media_id = ?1 AND size = 'md'")?
+        .query_row(params![id], |r| r.get(0))
         .optional()?;
 
     Ok(item)
@@ -111,72 +112,44 @@ pub fn scan_folder(
             jobs::emit_progress(&app, &conn, &job_id, "scan_folder", "cancelled", current, total, None);
         };
         jobs::emit_progress(&app, &conn, &job_id, "scan_folder", "running", 0, 0, Some("Finding media files".into()));
-        // Count first so progress has a stable total without retaining every path in memory.
-        let total = indexing::walk_folder(root).take_while(|_| !was_cancelled()).count() as i64;
+        // The full list gives progress a stable total and lets the workers share it.
+        let paths: Vec<_> = indexing::walk_folder(root).take_while(|_| !was_cancelled()).collect();
+        let total = paths.len() as i64;
         if was_cancelled() {
             cancel_scan(0, total);
             return;
         }
 
         jobs::emit_progress(&app, &conn, &job_id, "scan_folder", "running", 0, total, None);
-        let mut last_update = std::time::Instant::now();
-        let mut pending_change = false;
-        let mut processed = 0;
-        let mut first_error = None;
-
-        // Only retain paths when an already-loaded AI model needs a second pass.
         let ai_ready = ai.clip.lock().unwrap().is_some() || ai.ocr.lock().unwrap().is_some();
-        let mut newly_indexed: Vec<(String, std::path::PathBuf)> = Vec::new();
-
-        for path in indexing::walk_folder(root) {
-            if was_cancelled() {
-                cancel_scan(processed, total.max(processed));
-                if pending_change {
-                    let _ = tauri::Emitter::emit(&app, "media:changed", &folder_id);
-                }
-                return;
-            }
-
-            match indexing::index_file(&conn, &folder_id, &path) {
-                Ok(Some(indexed)) => {
-                    if let Some(ref image) = indexed.decoded_image {
-                        let _ = thumbnails::generate_from_decoded_image(&conn, &app_data_dir, &indexed.item.id, image);
-                    } else if indexed.item.media_type == "video" {
-                        let _ = thumbnails::generate_for_video(&conn, &app_data_dir, &indexed.item.id, &path);
-                    }
-                    if ai_ready {
-                        newly_indexed.push((indexed.item.id, path.clone()));
-                    }
-                    pending_change = true;
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    first_error.get_or_insert_with(|| format!("{}: {e:#}", path.display()));
-                }
-            }
-            processed += 1;
-
-            if last_update.elapsed() >= std::time::Duration::from_millis(250) {
+        let result = scan::index_paths(
+            &db_path, &app_data_dir, &folder_id, &paths, false, was_cancelled,
+            |progress| {
                 jobs::emit_progress(
-                    &app, &conn, &job_id, "scan_folder", "running", processed, total.max(processed),
-                    path.file_name().map(|n| n.to_string_lossy().to_string()),
+                    &app, &conn, &job_id, "scan_folder", "running", progress.processed as i64, total,
+                    progress.last_path.file_name().map(|name| name.to_string_lossy().to_string()),
                 );
-                if pending_change {
+                if progress.changed {
                     let _ = tauri::Emitter::emit(&app, "media:changed", &folder_id);
-                    pending_change = false;
                 }
-                last_update = std::time::Instant::now();
-            }
+            },
+        );
+        let outcome = result.unwrap_or_else(|error| scan::Outcome {
+            first_error: Some(format!("{error:#}")),
+            ..Default::default()
+        });
+        let processed = outcome.processed as i64;
+        if was_cancelled() {
+            cancel_scan(processed, total);
+            return;
         }
 
-        if let Some(error) = &first_error {
+        if let Some(error) = &outcome.first_error {
             jobs::fail_job(&conn, &job_id, error);
         }
-        let status = if first_error.is_some() { "failed" } else { "completed" };
-        jobs::emit_progress(&app, &conn, &job_id, "scan_folder", status, processed, processed, first_error);
-        if pending_change {
-            let _ = tauri::Emitter::emit(&app, "media:changed", &folder_id);
-        }
+        let status = if outcome.first_error.is_some() { "failed" } else { "completed" };
+        jobs::emit_progress(&app, &conn, &job_id, "scan_folder", status, processed, total, outcome.first_error);
+        let newly_indexed = outcome.indexed;
 
         // AI enrichment (CLIP embeddings + OCR) runs as its own job *after* the scan reports
         // complete, so thumbnails show up immediately and indexing speed doesn't depend on
@@ -259,7 +232,7 @@ const MEDIA_FILTER_SQL: &str = "(?1 IS NULL OR media_type = ?1)
      AND (?3 IS NULL OR folder_id = ?3)
      AND (?4 IS NULL OR id IN (SELECT media_id FROM album_items WHERE album_id = ?4))";
 
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn get_media_page(
     state: State<'_, AppState>,
@@ -407,7 +380,7 @@ pub fn read_media_bytes(
 
 /// Expose only this indexed item to Tauri's asset protocol. Unlike IPC byte reads,
 /// the protocol supports range requests for video and leaves image decoding to the WebView.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_viewable_media_path(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -438,7 +411,7 @@ pub fn get_viewable_media_path(
     Ok(viewable.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_thumbnail_path(
     state: State<'_, AppState>,
     media_id: String,
@@ -714,7 +687,7 @@ pub fn get_places(state: State<'_, AppState>) -> Result<Vec<PlaceCluster>, Strin
     Ok(clusters)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_library_stats(state: State<'_, AppState>) -> Result<LibraryStats, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     // `live` is the default library scope, so the headline counts match what the

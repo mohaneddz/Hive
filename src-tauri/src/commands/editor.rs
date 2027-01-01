@@ -207,7 +207,7 @@ pub fn apply_edits(
         // Keep the original camera and location data in Hive when re-encoding strips EXIF.
         let indexed = indexing::index_edited_file(&tx, &original.folder_id, &target, &original).map_err(|e| e.to_string())?;
         let edited_id = match indexed {
-            Some(file) => file.item.id,
+            Some(item) => item.id,
             None => tx.query_row(
                 "SELECT id FROM media_items WHERE path = ?1",
                 params![target.to_string_lossy()],
