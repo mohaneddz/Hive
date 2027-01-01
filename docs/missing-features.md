@@ -17,11 +17,8 @@ Everything that was listed as broken, and the features the UI could not reach, w
 
 ## Slow
 
-Measured with 10,000 synthetic photos. These run on the main thread, so the window freezes.
+Measured with synthetic libraries.
 
-- [ ] Timeline by day: 12.6 s. One extra full table scan per day in `get_timeline` (S).
-- [ ] Places: 5.4 s at city precision, 15.6 s at street precision, same cause (S). The test data
-  spreads photos over 879 places, so a typical library will be faster.
 - [ ] Opening `C:\` in Explorer: 1.6 s (M).
 - [ ] The window still lags for seconds while AI backfills run (live, M). Every command slows down,
   not only the AI ones, so the cause is not the model lock. Embedding runs at about 4 photos/s.

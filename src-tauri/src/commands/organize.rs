@@ -10,6 +10,7 @@ use crate::models::{EventGroup, MediaItem, TimelineBucket};
 use crate::state::AppState;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection};
+use std::collections::HashMap;
 use tauri::State;
 
 /// A new event starts when this much time passes with no photo taken.
@@ -82,15 +83,18 @@ pub const UNSPECIFIED_BUCKET_KEY: &str = "unspecified";
 /// Photo counts per year, month or day, newest first — the raw material for a
 /// timeline view. Undated photos are never grouped into `strftime` buckets, so
 /// they come back as one trailing "unspecified" bucket instead of vanishing.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_timeline(
     state: State<'_, AppState>,
     granularity: Option<String>,
 ) -> Result<Vec<TimelineBucket>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    timeline(&conn, granularity.as_deref())
+}
 
+fn timeline(conn: &Connection, granularity: Option<&str>) -> Result<Vec<TimelineBucket>, String> {
     // Fixed set, never built from caller text.
-    let (format, label_len) = match granularity.as_deref() {
+    let (format, label_len) = match granularity {
         Some("day") => ("%Y-%m-%d", 10),
         Some("month") => ("%Y-%m", 7),
         _ => ("%Y", 4),
@@ -117,21 +121,26 @@ pub fn get_timeline(
         .filter_map(|row| row.ok())
         .collect();
 
+    // The cover is the newest photo of each bucket. SQLite fills `id` from the row that holds the
+    // maximum, but only when MAX is the sole aggregate, hence the second pass. One query per
+    // bucket would scan the whole library thousands of times for a timeline by day.
+    let mut covers: HashMap<String, String> = conn
+        .prepare(&format!(
+            "SELECT strftime('{format}', {EFFECTIVE_DATE}) AS bucket, id, MAX({EFFECTIVE_DATE})
+             FROM media_items
+             WHERE {live}
+             GROUP BY bucket
+             HAVING bucket IS NOT NULL"
+        ))
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|e| e.to_string())?;
+
     let mut buckets = Vec::with_capacity(rows.len() + 1);
     for (key, count, start, end) in rows {
-        // One cover query per bucket; there are only ever a handful on screen.
-        let cover_media_id: Option<String> = conn
-            .query_row(
-                &format!(
-                    "SELECT id FROM media_items
-                     WHERE {live} AND strftime('{format}', {EFFECTIVE_DATE}) = ?1
-                     ORDER BY {EFFECTIVE_DATE} DESC LIMIT 1"
-                ),
-                params![key],
-                |r| r.get(0),
-            )
-            .ok();
-
+        let cover_media_id = covers.remove(&key);
         buckets.push(TimelineBucket {
             label: key.chars().take(label_len).collect(),
             key,
@@ -395,6 +404,35 @@ mod tests {
 
     fn at(hour: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(hour * 3600, 0).unwrap()
+    }
+
+    #[test]
+    fn each_timeline_bucket_counts_its_photos_and_shows_the_newest() {
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        conn.execute("INSERT INTO folders (id, path, name, added_at) VALUES ('f', 'f', 'f', 'x')", []).unwrap();
+        for (id, taken, corrected, hidden) in [
+            ("morning", "2025-03-01 08:00:00", None, 0),
+            ("evening", "2025-03-01 20:00:00", None, 0),
+            ("hidden", "2025-03-01 23:00:00", None, 1),
+            ("next-day", "2025-03-02 08:00:00", None, 0),
+            ("corrected", "1999-01-01 00:00:00", Some("2025-03-02 09:00:00"), 0),
+        ] {
+            conn.execute(
+                "INSERT INTO media_items (id, folder_id, path, filename, hash, size, mime_type, media_type,
+                    taken_at, taken_at_override, created_at, modified_at, indexed_at, is_hidden)
+                 VALUES (?1, 'f', ?1, ?1, 'h', 1, 'image/jpeg', 'image', ?2, ?3, ?2, ?2, ?2, ?4)",
+                params![id, taken, corrected, hidden],
+            )
+            .unwrap();
+        }
+        let summary = |granularity| -> Vec<(String, i64, Option<String>)> {
+            timeline(&conn, granularity).unwrap().into_iter().map(|b| (b.key, b.count, b.cover_media_id)).collect()
+        };
+        assert_eq!(summary(Some("day")), [
+            ("2025-03-02".to_string(), 2, Some("corrected".to_string())),
+            ("2025-03-01".to_string(), 2, Some("evening".to_string())),
+        ]);
+        assert_eq!(summary(Some("month")), [("2025-03".to_string(), 4, Some("corrected".to_string()))]);
     }
 
     #[test]

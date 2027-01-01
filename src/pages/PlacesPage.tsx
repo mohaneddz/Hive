@@ -29,6 +29,7 @@ import {
 } from "@/lib/tauri";
 import { GalleryPageHeader } from "@/pages/GalleryPageHeader";
 import type { MediaItem, PlaceGroup } from "@/types/media";
+import { useGrowingList } from "@/hooks/useGrowingList";
 import { cn } from "@/utils/cn";
 import { formatCoordinates, formatCount, formatDate } from "@/utils/format";
 
@@ -52,7 +53,6 @@ function LeafletMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const markersRef = useRef<Map<string, L.CircleMarker>>(new Map());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showOnlineTiles, setShowOnlineTiles] = useState(false);
 
@@ -105,7 +105,6 @@ function LeafletMap({
       observer.disconnect();
       map.remove();
       mapRef.current = null;
-      markersRef.current.clear();
     };
   }, []);
 
@@ -126,11 +125,10 @@ function LeafletMap({
     const map = mapRef.current;
     if (!map) return;
 
-    // Remove existing markers
-    markersRef.current.forEach((m) => m.remove());
-    markersRef.current.clear();
-
     if (places.length === 0) return;
+    // A canvas, because thousands of SVG pins freeze the page.
+    const renderer = L.canvas();
+    const markers = L.layerGroup();
 
     const maxCount = Math.max(...places.map((p) => p.count), 1);
     const bounds: [number, number][] = [];
@@ -140,24 +138,27 @@ function LeafletMap({
       const radius = 5 + (place.count / maxCount) * 10;
 
       const marker = L.circleMarker([place.lat, place.lon], {
+        renderer,
         radius,
         color: isActive ? "#fff" : "#f5a623",
         weight: isActive ? 2 : 1,
         fillColor: "#f5a623",
         fillOpacity: 0.8,
-      }).addTo(map);
+      }).addTo(markers);
 
       const label = `${formatCoordinates(place.lat, place.lon)} · ${formatCount(place.count, "photo")}`;
       marker.bindTooltip(label, { direction: "top", offset: [0, -radius] });
 
       marker.on("click", () => onSelect(place));
-      markersRef.current.set(place.id, marker);
       bounds.push([place.lat, place.lon]);
     });
 
-    if (bounds.length > 0) {
-      map.fitBounds(bounds as L.LatLngBoundsExpression, { padding: [40, 40], maxZoom: 10 });
-    }
+    map.fitBounds(bounds as L.LatLngBoundsExpression, { padding: [40, 40], maxZoom: 10 });
+    markers.addTo(map);
+    return () => {
+      markers.remove();
+      renderer.remove();
+    };
   }, [places, activeId, onSelect]);
 
   return (
@@ -207,6 +208,56 @@ function LeafletMap({
   );
 }
 
+function PlaceCards({
+  places,
+  nameFor,
+  onSelect,
+}: {
+  places: PlaceGroup[];
+  nameFor: (place: PlaceGroup) => string | undefined;
+  onSelect: (place: PlaceGroup) => void;
+}) {
+  const { visible, sentinelRef } = useGrowingList(places);
+  return (
+    <>
+      <div className="mt-7 grid grid-cols-4 gap-4">
+        {visible.map((place) => (
+          <button
+            key={place.id}
+            onClick={() => onSelect(place)}
+            className="group overflow-hidden rounded-[22px] border border-ink/[.07] bg-panel text-left shadow-[0_12px_40px_rgba(75,52,10,.055)] transition hover:-translate-y-px hover:border-honey/40"
+          >
+            <div className="relative aspect-[4/3]">
+              <MediaThumb
+                mediaId={place.coverMediaId}
+                alt={formatCoordinates(place.lat, place.lon)}
+                className="size-full object-cover transition duration-700 group-hover:scale-[1.04]"
+              />
+              <span className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-bold text-white">
+                <MapPin size={11} />
+                {formatCount(place.count, "photo")}
+              </span>
+            </div>
+            <div className="p-4">
+              <p className="truncate text-xs font-extrabold text-ink">
+                {nameFor(place) ?? formatCoordinates(place.lat, place.lon)}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] text-ink-muted">
+                {nameFor(place)
+                  ? formatCoordinates(place.lat, place.lon)
+                  : place.earliest
+                    ? formatDate(place.earliest)
+                    : "Undated"}
+              </p>
+            </div>
+          </button>
+        ))}
+      </div>
+      <div ref={sentinelRef} />
+    </>
+  );
+}
+
 export function PlacesPage() {
   const [precision, setPrecision] = useState(1);
   const [places, setPlaces] = useState<PlaceGroup[]>([]);
@@ -245,19 +296,24 @@ export function PlacesPage() {
     }
   };
 
+  // A slower answer for the previous precision must not replace the current one.
+  const latestRequest = useRef(0);
+
   const load = useCallback(async () => {
     if (!isTauri()) {
       setLoading(false);
       return;
     }
+    const request = ++latestRequest.current;
     setLoading(true);
     setFailure(null);
     try {
-      setPlaces(await listPlaces(precision));
+      const result = await listPlaces(precision);
+      if (request === latestRequest.current) setPlaces(result);
     } catch (cause) {
-      setFailure(String(cause));
+      if (request === latestRequest.current) setFailure(String(cause));
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, [precision]);
 
@@ -265,10 +321,11 @@ export function PlacesPage() {
     void load();
   }, [load]);
 
-  const openPlace = async (place: PlaceGroup) => {
+  // Stable, because the map rebuilds its pins and resets its view when this changes.
+  const openPlace = useCallback(async (place: PlaceGroup) => {
     setActive(place);
     setItems(await listMediaAtPlace(place.lat, place.lon, precision));
-  };
+  }, [precision]);
 
   const applyFavorite = useCallback((mediaId: string, favorite: boolean) => {
     setItems((prev) =>
@@ -373,41 +430,7 @@ export function PlacesPage() {
         </div>
       )}
 
-      {places.length > 0 && (
-        <div className="mt-7 grid grid-cols-4 gap-4">
-          {places.map((place) => (
-            <button
-              key={place.id}
-              onClick={() => openPlace(place)}
-              className="group overflow-hidden rounded-[22px] border border-ink/[.07] bg-panel text-left shadow-[0_12px_40px_rgba(75,52,10,.055)] transition hover:-translate-y-px hover:border-honey/40"
-            >
-              <div className="relative aspect-[4/3]">
-                <MediaThumb
-                  mediaId={place.coverMediaId}
-                  alt={formatCoordinates(place.lat, place.lon)}
-                  className="size-full object-cover transition duration-700 group-hover:scale-[1.04]"
-                />
-                <span className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-bold text-white">
-                  <MapPin size={11} />
-                  {formatCount(place.count, "photo")}
-                </span>
-              </div>
-              <div className="p-4">
-                <p className="truncate text-xs font-extrabold text-ink">
-                  {nameFor(place) ?? formatCoordinates(place.lat, place.lon)}
-                </p>
-                <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-                  {nameFor(place)
-                    ? formatCoordinates(place.lat, place.lon)
-                    : place.earliest
-                      ? formatDate(place.earliest)
-                      : "Undated"}
-                </p>
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
+      {places.length > 0 && <PlaceCards places={places} nameFor={nameFor} onSelect={openPlace} />}
     </div>
   );
 }
