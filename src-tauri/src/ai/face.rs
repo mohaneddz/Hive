@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::image_decode::resize_exact;
 use image::{DynamicImage, GenericImageView};
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
@@ -19,6 +20,7 @@ fn ort_err(e: impl std::fmt::Display) -> anyhow::Error {
 
 pub struct DetectedFace {
     pub bbox: (u32, u32, u32, u32),
+    pub crop: DynamicImage,
     pub embedding: Vec<f32>,
 }
 
@@ -49,14 +51,24 @@ impl FaceModel {
     }
 
     pub fn detect_faces(&mut self, path: &Path) -> anyhow::Result<Vec<DetectedFace>> {
-        let img = crate::image_decode::open(path)?;
+        let decoded = crate::image_decode::open_scaled(path, super::DETAIL_SIZE)?;
+        let img = decoded.image;
         let boxes = self.detect_boxes(&img)?;
+        // Boxes are stored in the coordinates of the original file.
+        let scale = f64::from(decoded.width) / f64::from(img.width());
+        let original = |value: u32, limit: u32| ((f64::from(value) * scale).round() as u32).min(limit);
 
         let mut faces = Vec::with_capacity(boxes.len());
         for (x0, y0, x1, y1) in boxes {
             let crop = img.crop_imm(x0, y0, x1 - x0, y1 - y0);
             if let Ok(embedding) = self.embed(&crop) {
-                faces.push(DetectedFace { bbox: (x0, y0, x1, y1), embedding });
+                let bbox = (
+                    original(x0, decoded.width),
+                    original(y0, decoded.height),
+                    original(x1, decoded.width),
+                    original(y1, decoded.height),
+                );
+                faces.push(DetectedFace { bbox, crop, embedding });
             }
         }
         Ok(faces)
@@ -64,7 +76,7 @@ impl FaceModel {
 
     fn detect_boxes(&mut self, img: &DynamicImage) -> anyhow::Result<Vec<(u32, u32, u32, u32)>> {
         let (orig_w, orig_h) = img.dimensions();
-        let resized = img.resize_exact(DET_W, DET_H, image::imageops::FilterType::Triangle);
+        let resized = resize_exact(img, DET_W, DET_H);
         let rgb = resized.to_rgb8();
 
         let (w, h) = (DET_W as usize, DET_H as usize);
@@ -114,7 +126,7 @@ impl FaceModel {
     }
 
     fn embed(&mut self, crop: &DynamicImage) -> anyhow::Result<Vec<f32>> {
-        let resized = crop.resize_exact(EMBED_SIZE, EMBED_SIZE, image::imageops::FilterType::Triangle);
+        let resized = resize_exact(crop, EMBED_SIZE, EMBED_SIZE);
         let rgb = resized.to_rgb8();
 
         let (w, h) = (EMBED_SIZE as usize, EMBED_SIZE as usize);

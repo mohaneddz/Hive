@@ -22,6 +22,10 @@ use ocr::OcrModel;
 /// longer than running the model.
 const PREVIEW_SIZE: u32 = 800;
 
+/// Decode size for finding text and faces. Detection works on less than a third of this, and the
+/// rest leaves enough detail for the small crops the recognizers read.
+const DETAIL_SIZE: u32 = 3200;
+
 /// Whether a model is in memory. Never waits: a job holds the lock for a whole inference, and
 /// blocking on it froze the window.
 pub fn is_loaded<T>(model: &Mutex<Option<T>>) -> bool {
