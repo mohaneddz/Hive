@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import {
+  Archive,
   Copy,
+  EyeOff,
   FolderOpen,
   Heart,
   Info,
@@ -24,6 +26,8 @@ interface MediaViewerContextMenuProps {
   onRotate: () => void;
   onToggleFavorite: () => void;
   onToggleInfo: () => void;
+  onToggleArchived: () => void;
+  onToggleHidden: () => void;
   onTrash: () => void;
   onCopyPath: () => void;
   onCopyImage: () => void;
@@ -41,6 +45,8 @@ export function MediaViewerContextMenu({
   onRotate,
   onToggleFavorite,
   onToggleInfo,
+  onToggleArchived,
+  onToggleHidden,
   onTrash,
   onCopyPath,
   onCopyImage,
@@ -68,7 +74,7 @@ export function MediaViewerContextMenu({
 
   // Adjust coordinates so context menu doesn't flow off-screen
   const width = 230;
-  const height = 360;
+  const height = 430;
   const adjustedX = Math.min(x, window.innerWidth - width - 12);
   const adjustedY = Math.min(y, window.innerHeight - height - 12);
 
@@ -197,6 +203,28 @@ export function MediaViewerContextMenu({
       <div className="my-1 border-t border-ink/[.4]" />
 
       <div className="py-1">
+        <button
+          onClick={() => {
+            onToggleArchived();
+            onClose();
+          }}
+          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 font-medium hover:bg-honey/15 hover:text-honey transition"
+        >
+          <Archive size={14} />
+          <span>{item.isArchived ? "Unarchive" : "Archive"}</span>
+        </button>
+
+        <button
+          onClick={() => {
+            onToggleHidden();
+            onClose();
+          }}
+          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 font-medium hover:bg-honey/15 hover:text-honey transition"
+        >
+          <EyeOff size={14} />
+          <span>{item.isHidden ? "Unhide" : "Hide"}</span>
+        </button>
+
         <button
           onClick={() => {
             onTrash();

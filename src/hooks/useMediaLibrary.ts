@@ -112,7 +112,7 @@ export function useMediaLibrary() {
     void loadPage(0);
   }, [refreshFolders, loadPage]);
 
-  useLibraryEvents(["media:changed"], refreshItems);
+  useLibraryEvents(["media:changed", "media:flagged"], refreshItems);
 
   return {
     folders,

@@ -1,5 +1,5 @@
 import { confirm, open } from "@tauri-apps/plugin-dialog";
-import { Download, FolderPlus, ImagePlus, Layers, Loader2, Trash2, X } from "lucide-react";
+import { Archive, Download, EyeOff, FolderPlus, ImagePlus, Layers, Loader2, SearchX, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageError, PageSkeleton } from "@/components/ui/AsyncState";
 import { useMediaLibrary } from "@/hooks/useMediaLibrary";
-import { exportMedia, getTimeline, isTauri, setTrashed } from "@/lib/tauri";
+import { exportMedia, getTimeline, isTauri, setArchived, setHidden, setTrashed } from "@/lib/tauri";
 import { GalleryPageHeader } from "@/pages/GalleryPageHeader";
 import type { MediaSort, TimelineBucket, TimelineGranularity } from "@/types/media";
 import { groupByDate } from "@/utils/dateGroups";
@@ -20,6 +20,7 @@ import { formatCount } from "@/utils/format";
 
 const DATE_SORTS: MediaSort[] = ["taken", "oldest"];
 const YEAR_SCRUB_ATTEMPTS = 25;
+const NO_FILTERS: GalleryFilters = { mediaType: "all", favoritesOnly: false };
 
 export function GalleryPage() {
   const { items, total, loading, error, jobs, folders, addFolder, cancelJob, loadPage, setItems } = useMediaLibrary();
@@ -30,7 +31,7 @@ export function GalleryPage() {
   const [view, setView] = useState<"grid" | "timeline">("grid");
   const [granularity, setGranularity] = useState<TimelineGranularity>("day");
   const [sort, setSort] = useState<MediaSort>("taken");
-  const [filters, setFilters] = useState<GalleryFilters>({ mediaType: "all", favoritesOnly: false });
+  const [filters, setFilters] = useState<GalleryFilters>(NO_FILTERS);
   const [columns, setColumns] = useState(4);
   const [autoLoad, setAutoLoad] = useState(false);
 
@@ -81,6 +82,7 @@ export function GalleryPage() {
     }
   };
 
+  const hasFilters = filters.mediaType !== "all" || filters.favoritesOnly;
   const activeJob = jobs.find((job) => job.status === "running");
   const showDateHeaders = view === "grid" && DATE_SORTS.includes(sort);
   const groups = useMemo(
@@ -164,8 +166,13 @@ export function GalleryPage() {
       kind: "warning",
     });
     if (!confirmed) return;
+    await moveSelected((mediaId) => setTrashed(mediaId, true));
+  };
+
+  /** Applies an action that takes items out of the gallery, and keeps any that failed selected. */
+  const moveSelected = async (action: (mediaId: string) => Promise<void>) => {
     const ids = [...selected];
-    const outcomes = await Promise.allSettled(ids.map((mediaId) => setTrashed(mediaId, true)));
+    const outcomes = await Promise.allSettled(ids.map(action));
     const succeeded = new Set(ids.filter((_, index) => outcomes[index].status === "fulfilled"));
     setItems((prev) => prev.filter((item) => !succeeded.has(item.id)));
     setSelected(new Set(ids.filter((id) => !succeeded.has(id))));
@@ -190,12 +197,18 @@ export function GalleryPage() {
         }
         action={
           selecting ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <Button variant="secondary" icon={<Layers size={15} />} onClick={() => setAddingToAlbum(true)} disabled={selected.size === 0}>
                 Add to album
               </Button>
               <Button variant="secondary" icon={<Download size={15} />} onClick={exportSelected} disabled={selected.size === 0}>
                 Export
+              </Button>
+              <Button variant="secondary" icon={<Archive size={15} />} onClick={() => void moveSelected((id) => setArchived(id, true))} disabled={selected.size === 0}>
+                Archive
+              </Button>
+              <Button variant="secondary" icon={<EyeOff size={15} />} onClick={() => void moveSelected((id) => setHidden(id, true))} disabled={selected.size === 0}>
+                Hide
               </Button>
               <Button variant="secondary" icon={<Trash2 size={15} />} onClick={trashSelected} disabled={selected.size === 0}>
                 Trash
@@ -262,7 +275,7 @@ export function GalleryPage() {
       {error && <PageError message={error} onRetry={() => void loadPage(0, requestOptions)} />}
       {loading && items.length === 0 && !error && <PageSkeleton cards={8} />}
 
-      {items.length === 0 && !loading && !error && (
+      {items.length === 0 && !loading && !error && !hasFilters && (
         <EmptyState
           icon={<ImagePlus size={22} />}
           title="No media yet"
@@ -275,7 +288,7 @@ export function GalleryPage() {
         />
       )}
 
-      {items.length > 0 && (
+      {(items.length > 0 || hasFilters) && (
         <>
           <GalleryToolbar
             view={view}
@@ -292,7 +305,20 @@ export function GalleryPage() {
             onAutoLoadChange={setAutoLoad}
           />
 
-          {view === "timeline" ? (
+          {items.length === 0 && view === "grid" ? (
+            !loading && !error && (
+              <EmptyState
+                icon={<SearchX size={22} />}
+                title="Nothing matches these filters"
+                description="Your photos are still here. Change the filters or clear them to see everything."
+                action={
+                  <Button icon={<X size={15} />} onClick={() => setFilters(NO_FILTERS)}>
+                    Clear filters
+                  </Button>
+                }
+              />
+            )
+          ) : view === "timeline" ? (
             <div className="mt-2">
               <TimelineView />
             </div>
