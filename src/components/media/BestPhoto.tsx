@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { Loader2, Trophy, X } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
+import { MediaLink } from "@/components/media/MediaSequence";
 import { MediaThumb } from "@/components/media/MediaThumb";
 import { selectBestPhoto } from "@/lib/tauri";
 import type { MediaItem, PhotoRanking } from "@/types/media";
@@ -127,8 +127,8 @@ export function BestPhotoHero({
   return (
     <section className="mt-6 overflow-hidden rounded-[22px] border border-honey/30 bg-honey/10 dark:bg-honey/10">
       <div className="flex flex-wrap items-start gap-6 p-5">
-        <Link
-          to={`/media/${winner.mediaId}`}
+        <MediaLink
+          mediaId={winner.mediaId}
           className="artwork-frame block size-44 shrink-0"
           title="Open this photo"
         >
@@ -138,7 +138,7 @@ export function BestPhotoHero({
             alt="Best photo"
             className="size-full object-cover"
           />
-        </Link>
+        </MediaLink>
 
         <div className="min-w-56 flex-1">
           <div className="flex items-start justify-between gap-3">

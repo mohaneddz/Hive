@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { FaceCrop } from "@/components/media/FaceCrop";
 import { MediaCard } from "@/components/media/MediaCard";
+import { MediaSequence } from "@/components/media/MediaSequence";
 import { useAiStatus } from "@/hooks/useAiStatus";
 import { useJobProgress } from "@/hooks/useJobProgress";
 import { backfillFaces, downloadFaceModels, getPersonMedia, isTauri, listPeople, mergePeople, reassignPersonMedia, renamePerson } from "@/lib/tauri";
@@ -325,6 +326,7 @@ export function PeoplePage() {
               <Button variant="secondary" onClick={() => setCorrecting(true)}>Correct matches</Button>
             )}
           </div>
+          <MediaSequence items={media}>
           <div className="grid grid-cols-4 gap-4">
             {media.map((item) => (
               <MediaCard
@@ -335,6 +337,7 @@ export function PeoplePage() {
               />
             ))}
           </div>
+          </MediaSequence>
         </div>
       )}
     </div>

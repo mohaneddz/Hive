@@ -7,12 +7,13 @@ import { TimelineView } from "@/components/collections/AutoGroups";
 import { AddToAlbumDialog } from "@/components/media/AddToAlbumDialog";
 import { GalleryToolbar, type GalleryFilters } from "@/components/media/GalleryToolbar";
 import { MediaGrid } from "@/components/media/MediaGrid";
+import { MediaSequence } from "@/components/media/MediaSequence";
 import { YearScrubber } from "@/components/media/YearScrubber";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageError, PageSkeleton } from "@/components/ui/AsyncState";
 import { useMediaLibrary } from "@/hooks/useMediaLibrary";
-import { exportMedia, getTimeline, isTauri, setArchived, setHidden, setTrashed } from "@/lib/tauri";
+import { exportMedia, getMediaPage, getTimeline, isTauri, setArchived, setHidden, setTrashed } from "@/lib/tauri";
 import { GalleryPageHeader } from "@/pages/GalleryPageHeader";
 import type { MediaSort, TimelineBucket, TimelineGranularity } from "@/types/media";
 import { groupByDate } from "@/utils/dateGroups";
@@ -325,6 +326,11 @@ export function GalleryPage() {
           ) : (
             <div className="mt-2 flex items-start gap-3">
               <div className="min-w-0 flex-1">
+                {/* One sequence for the whole gallery, so next continues across date headers. */}
+                <MediaSequence
+                  items={items}
+                  loadMore={async (offset) => (await getMediaPage({ limit: 100, offset, ...requestOptions })).items}
+                >
                 {groups
                   ? groups.map((group) => (
                       <section key={group.key} className="mt-6" data-year={group.year ?? undefined}>
@@ -348,6 +354,7 @@ export function GalleryPage() {
                         onToggleSelect={selecting ? toggleSelect : undefined}
                       />
                     )}
+                </MediaSequence>
 
                 <div ref={sentinelRef} />
 

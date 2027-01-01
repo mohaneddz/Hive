@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageError, PageSkeleton } from "@/components/ui/AsyncState";
 import { MediaGrid } from "@/components/media/MediaGrid";
+import { MediaSequence } from "@/components/media/MediaSequence";
 import {
   BestPhotoButton,
   BestPhotoHero,
@@ -66,11 +67,13 @@ export function AlbumDetailPage() {
     }
   }, [id]);
 
+  const fetchPage = (offset: number) => getMediaPage({ limit: 100, offset, albumId: id, scope: "all" });
+
   const loadMore = async () => {
     if (!id || loadingMore || items.length >= total) return;
     setLoadingMore(true);
     try {
-      const page = await getMediaPage({ limit: 100, offset: items.length, albumId: id, scope: "all" });
+      const page = await fetchPage(items.length);
       setItems((current) => [...current, ...page.items]);
       setTotal(page.total);
     } catch (cause) { setFailure(String(cause)); }
@@ -260,7 +263,7 @@ export function AlbumDetailPage() {
           action={<Button onClick={() => navigate(routes.gallery.path)}>Browse the gallery</Button>}
         />
       ) : (
-        <><MediaGrid
+        <MediaSequence items={items} loadMore={async (offset) => (await fetchPage(offset)).items}><MediaGrid
           items={items}
           className="mt-7"
           onFavoriteChange={applyFavorite}
@@ -293,7 +296,7 @@ export function AlbumDetailPage() {
           <button onClick={() => void loadMore()} disabled={loadingMore} className="mt-6 rounded-xl border border-ink/[.12] bg-panel px-4 py-2 text-sm font-semibold text-ink">
             {loadingMore ? "Loading…" : `Show more (${items.length} of ${total})`}
           </button>
-        )}</>
+        )}</MediaSequence>
       )}
     </div>
   );

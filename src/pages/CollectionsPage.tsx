@@ -34,6 +34,7 @@ import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageError, PageSkeleton } from "@/components/ui/AsyncState";
 import { MediaGrid } from "@/components/media/MediaGrid";
+import { MediaSequence } from "@/components/media/MediaSequence";
 import { MediaThumb } from "@/components/media/MediaThumb";
 import { routes } from "@/config/routes";
 import {
@@ -221,15 +222,20 @@ export function CollectionsPage() {
     }
   }, []);
 
+  /** The next page of whichever paged view is open: a tag, Favorites, Hidden or Archive. */
+  const fetchPage = async (offset: number) => {
+    if (tagParam) return listMediaByTagPage(tagParam, offset);
+    if (!isSmartView(view)) return null;
+    const { scope, favoritesOnly } = SMART_VIEWS[view];
+    return getMediaPage({ limit: 100, offset, scope, favoritesOnly: favoritesOnly || undefined });
+  };
+  const fetchMore = async (offset: number) => (await fetchPage(offset))?.items ?? [];
+
   const loadMoreCollection = async () => {
     if (loadingMore || items.length >= collectionTotal) return;
     setLoadingMore(true);
     try {
-      const page = tagParam
-        ? await listMediaByTagPage(tagParam, items.length)
-        : isSmartView(view)
-          ? await getMediaPage({ limit: 100, offset: items.length, scope: SMART_VIEWS[view].scope, favoritesOnly: SMART_VIEWS[view].favoritesOnly || undefined })
-          : null;
+      const page = await fetchPage(items.length);
       if (page) {
         setItems((current) => [...current, ...page.items]);
         setCollectionTotal(page.total);
@@ -482,12 +488,12 @@ export function CollectionsPage() {
             description="Run auto-tagging in Settings or tag photos to see them here."
           />
         ) : (
-          <><MediaGrid
+          <MediaSequence items={items} loadMore={fetchMore}><MediaGrid
             items={items}
             className="mt-7"
             onFavoriteChange={applyFavorite}
             {...collectionGridProps}
-          />{moreButton}</>
+          />{moreButton}</MediaSequence>
         )}
       </div>
     );
@@ -624,13 +630,13 @@ export function CollectionsPage() {
             description={config.description}
           />
         ) : (
-          <><MediaGrid
+          <MediaSequence items={items} loadMore={fetchMore}><MediaGrid
             items={items}
             className="mt-7"
             onFavoriteChange={applyFavorite}
             selected={selecting ? selected : undefined}
             onToggleSelect={selecting ? toggleSelect : undefined}
-          />{moreButton}</>
+          />{moreButton}</MediaSequence>
         )}
       </div>
     );

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { MediaCard } from "@/components/media/MediaCard";
+import { MediaLink, MediaSequence } from "@/components/media/MediaSequence";
 import { MediaThumb } from "@/components/media/MediaThumb";
 import { StatTile } from "@/components/ui/StatTile";
 import { PageError, PageSkeleton } from "@/components/ui/AsyncState";
@@ -58,13 +59,15 @@ function SectionHeader({ icon, title, subtitle, to }: { icon: React.ReactNode; t
 
 function MediaRail({ items }: { items: MediaItem[] }) {
   return (
-    <div className="mt-5 flex snap-x gap-4 overflow-x-auto pb-2 [scrollbar-width:thin]">
-      {items.map((item) => (
-        <div key={item.id} className="w-44 shrink-0 snap-start xl:w-52">
-          <MediaCard item={item} />
-        </div>
-      ))}
-    </div>
+    <MediaSequence items={items}>
+      <div className="mt-5 flex snap-x gap-4 overflow-x-auto pb-2 [scrollbar-width:thin]">
+        {items.map((item) => (
+          <div key={item.id} className="w-44 shrink-0 snap-start xl:w-52">
+            <MediaCard item={item} />
+          </div>
+        ))}
+      </div>
+    </MediaSequence>
   );
 }
 
@@ -180,8 +183,8 @@ export function HomePage() {
       {stats && !isEmpty && (
         <>
           {continueViewing[0] && (
-            <Link
-              to={`/media/${continueViewing[0].id}`}
+            <MediaLink
+              mediaId={continueViewing[0].id}
               className="group relative mt-7 block min-h-64 overflow-hidden rounded-[24px] border border-ink/[.08] bg-panel shadow-[0_18px_60px_rgba(0,0,0,.16)]"
             >
               <MediaThumb
@@ -198,7 +201,7 @@ export function HomePage() {
                   Open photo <ArrowRight size={14} />
                 </span>
               </div>
-            </Link>
+            </MediaLink>
           )}
 
           <div className="mt-7 grid grid-cols-2 gap-4 xl:grid-cols-4">
