@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, CalendarRange, Loader2, MapPin, Plane } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
@@ -15,6 +15,7 @@ import {
   isTauri,
   listMediaInBucket,
 } from "@/lib/tauri";
+import { useGrowingList } from "@/hooks/useGrowingList";
 import type { EventGroup, MediaItem, TimelineBucket, TimelineGranularity } from "@/types/media";
 import { cn } from "@/utils/cn";
 import { formatCount, formatDate } from "@/utils/format";
@@ -53,7 +54,12 @@ export function TimelineView() {
     setBuckets(null);
     setOpen(null);
     setFailure(null);
-    void getTimeline(granularity).then(setBuckets).catch((cause) => setFailure(String(cause)));
+    // A slower answer for the previous granularity must not replace this one.
+    let stale = false;
+    getTimeline(granularity)
+      .then((result) => { if (!stale) setBuckets(result); })
+      .catch((cause) => { if (!stale) setFailure(String(cause)); });
+    return () => { stale = true; };
   }, [granularity]);
 
   const openBucket = async (bucket: TimelineBucket) => {
@@ -62,7 +68,11 @@ export function TimelineView() {
   };
 
   const unspecifiedCount = buckets?.find((b) => b.key === UNSPECIFIED_BUCKET_KEY)?.count ?? 0;
-  const visibleBuckets = buckets?.filter((b) => showUnspecified || b.key !== UNSPECIFIED_BUCKET_KEY);
+  const shownBuckets = useMemo(
+    () => (buckets ?? []).filter((b) => showUnspecified || b.key !== UNSPECIFIED_BUCKET_KEY),
+    [buckets, showUnspecified],
+  );
+  const { visible: visibleBuckets, sentinelRef } = useGrowingList(shownBuckets);
 
   if (open) {
     return (
@@ -128,7 +138,7 @@ export function TimelineView() {
         />
       )}
 
-      {visibleBuckets && visibleBuckets.length > 0 && (
+      {visibleBuckets.length > 0 && (
         <div className="mt-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
           {visibleBuckets.map((bucket) => (
             <button
@@ -162,6 +172,7 @@ export function TimelineView() {
           ))}
         </div>
       )}
+      <div ref={sentinelRef} />
     </div>
   );
 }
