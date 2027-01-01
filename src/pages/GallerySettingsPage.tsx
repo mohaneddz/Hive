@@ -25,11 +25,13 @@ import {
   applyCacheLimit,
   clearThumbnailCache,
   downloadLlmModel,
+  getBackgroundAi,
   getCacheLimitMb,
   getGeocodingEnabled,
   getNsfwPolicy,
   getStorageStats,
   isTauri,
+  setBackgroundAi as setBackgroundAiCommand,
   setCacheLimitMb,
   setFolderWatched,
   setGeocodingEnabled,
@@ -75,6 +77,7 @@ export function GallerySettingsPage() {
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [geocoding, setGeocoding] = useState(false);
+  const [backgroundAi, setBackgroundAi] = useState(true);
   const [nsfwPolicy, setNsfwPolicy] = useState<NsfwPolicy>({ threshold: 0.7, autoHide: false });
   const [cacheLimit, setCacheLimit] = useState(0);
   /// Model downloads create no job, so a failure has nowhere else to surface.
@@ -97,6 +100,7 @@ export function GallerySettingsPage() {
   useEffect(() => {
     if (!isTauri()) return;
     void getGeocodingEnabled().then(setGeocoding);
+    void getBackgroundAi().then(setBackgroundAi);
     void getCacheLimitMb().then(setCacheLimit);
     void getNsfwPolicy().then(setNsfwPolicy);
   }, []);
@@ -108,6 +112,17 @@ export function GallerySettingsPage() {
       await setNsfwPolicyCommand(threshold, autoHide);
       setNsfwPolicy({ threshold, autoHide });
       refreshNsfwPolicy();
+    } catch (cause) {
+      setFailure(String(cause));
+    }
+  };
+
+  const toggleBackgroundAi = async () => {
+    const next = !backgroundAi;
+    setFailure(null);
+    try {
+      await setBackgroundAiCommand(next);
+      setBackgroundAi(next);
     } catch (cause) {
       setFailure(String(cause));
     }
@@ -756,6 +771,33 @@ export function GallerySettingsPage() {
                 {captionBackfillJob ? "Generating…" : "Generate captions"}
               </Button>
             </div>
+          </div>
+
+          <div className="mt-4 flex items-start justify-between gap-4 border-t border-ink/[.08] pt-4">
+            <div>
+              <p className="text-xs font-extrabold text-ink">Analyze new photos in the background</p>
+              <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-ink-muted">
+                Runs every model you downloaded over photos it has not seen yet. Turning this off stops
+                the current run. The buttons above still work.
+              </p>
+            </div>
+            <button
+              role="switch"
+              aria-checked={backgroundAi}
+              aria-label="Analyze new photos in the background"
+              onClick={() => void toggleBackgroundAi()}
+              className={cn(
+                "relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition",
+                backgroundAi ? "bg-honey" : "bg-ink/20",
+              )}
+            >
+              <span
+                className={cn(
+                  "absolute top-0.5 size-5 rounded-full bg-white shadow transition-all",
+                  backgroundAi ? "left-[22px]" : "left-0.5",
+                )}
+              />
+            </button>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-ink/[.08] pt-4">

@@ -342,6 +342,16 @@ export function compressVideos(
   return invoke("compress_videos", { mediaIds, quality, maxHeight, destination });
 }
 
+/** Whether downloaded models run over new photos on their own. */
+export function getBackgroundAi(): Promise<boolean> {
+  return invoke("get_background_ai");
+}
+
+/** Turning it on starts a run; turning it off ends the current one. */
+export function setBackgroundAi(enabled: boolean): Promise<void> {
+  return invoke("set_background_ai", { enabled });
+}
+
 /* ---------------------------------------------------------------- geocode -- */
 /* The only feature that leaves this machine, and it is off until enabled.      */
 
