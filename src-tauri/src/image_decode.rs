@@ -64,9 +64,14 @@ fn fitted_size(width: u32, height: u32, bound: u32) -> (u32, u32) {
 
 /// Shrinks an image to fit a bounding square. Smaller images keep their size.
 pub fn fit_within(image: &DynamicImage, bound: u32) -> DynamicImage {
+    let (width, height) = fitted_size(image.width(), image.height(), bound);
+    resize_exact(image, width, height)
+}
+
+/// Resizes to exactly this size, ignoring the aspect ratio.
+pub fn resize_exact(image: &DynamicImage, width: u32, height: u32) -> DynamicImage {
     use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 
-    let (width, height) = fitted_size(image.width(), image.height(), bound);
     if (width, height) == (image.width(), image.height()) {
         return image.clone();
     }
@@ -74,7 +79,7 @@ pub fn fit_within(image: &DynamicImage, bound: u32) -> DynamicImage {
     let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
     match Resizer::new().resize(image, &mut target, &options) {
         Ok(()) => target,
-        Err(_) => image.thumbnail(bound, bound),
+        Err(_) => image.resize_exact(width, height, image::imageops::FilterType::Triangle),
     }
 }
 
@@ -97,6 +102,7 @@ fn open_webp_scaled(data: &[u8], bound: u32) -> Option<Scaled> {
 
     let stride = width as usize * if has_alpha { 4 } else { 3 };
     let mut pixels = vec![0u8; stride * height as usize];
+    config.options.use_threads = 1;
     config.options.use_scaling = 1;
     config.options.scaled_width = width as i32;
     config.options.scaled_height = height as i32;

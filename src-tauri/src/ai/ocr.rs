@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
+use crate::image_decode::resize_exact;
 use image::{DynamicImage, GenericImageView, Rgb};
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
@@ -20,6 +21,9 @@ pub struct OcrModel {
     dict: Vec<String>,
 }
 
+/// Nearly all the time per photo goes into the detector, which runs a third faster on four threads
+/// than on two. More would compete with the window.
+const DET_THREADS: usize = 4;
 const DET_LIMIT_SIDE: u32 = 960;
 const DET_THRESH: f32 = 0.3;
 const MIN_BOX_AREA: u32 = 24;
@@ -47,7 +51,7 @@ impl OcrModel {
             .map_err(ort_err)?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(ort_err)?
-            .with_intra_threads(2)
+            .with_intra_threads(DET_THREADS)
             .map_err(ort_err)?
             .commit_from_file(dir.join("det.onnx"))
             .map_err(ort_err)?;
@@ -71,7 +75,7 @@ impl OcrModel {
     /// newline-joined string ordered top-to-bottom, left-to-right. Returns an empty string
     /// (not an error) when no text is found.
     pub fn extract_text(&mut self, path: &Path) -> anyhow::Result<String> {
-        let img = crate::image_decode::open(path)?;
+        let img = crate::image_decode::open_scaled(path, super::DETAIL_SIZE)?.image;
         let boxes = self.detect_boxes(&img)?;
         if boxes.is_empty() {
             return Ok(String::new());
@@ -100,7 +104,7 @@ impl OcrModel {
         let resize_w = (((orig_w as f32 * scale) / 32.0).round().max(1.0) as u32) * 32;
         let resize_h = (((orig_h as f32 * scale) / 32.0).round().max(1.0) as u32) * 32;
 
-        let resized = img.resize_exact(resize_w, resize_h, image::imageops::FilterType::Triangle);
+        let resized = resize_exact(img, resize_w, resize_h);
         let rgb = resized.to_rgb8();
 
         let mut data = vec![0f32; 3 * resize_h as usize * resize_w as usize];
@@ -189,7 +193,7 @@ impl OcrModel {
         let target_w = ((cw as f32 * REC_HEIGHT as f32 / ch as f32).round() as u32)
             .clamp(REC_HEIGHT, REC_MAX_WIDTH);
 
-        let resized = crop.resize_exact(target_w, REC_HEIGHT, image::imageops::FilterType::Triangle);
+        let resized = resize_exact(crop, target_w, REC_HEIGHT);
         let rgb = resized.to_rgb8();
 
         let (w, h) = (target_w as usize, REC_HEIGHT as usize);

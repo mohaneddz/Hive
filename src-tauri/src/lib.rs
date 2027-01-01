@@ -197,6 +197,8 @@ pub fn run() {
             commands::preferences::get_cache_limit_mb,
             commands::preferences::set_cache_limit_mb,
             commands::preferences::apply_cache_limit,
+            commands::preferences::get_background_ai,
+            commands::preferences::set_background_ai,
             commands::preferences::get_nsfw_policy,
             commands::preferences::set_nsfw_policy,
             commands::preferences::get_shortcut_overrides,

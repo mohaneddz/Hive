@@ -119,7 +119,6 @@ pub fn detect_faces(
 
     let crop_dir = crop_dir(app_data_dir);
     let _ = std::fs::create_dir_all(&crop_dir);
-    let img = crate::image_decode::open(path)?;
 
     for face in faces {
         let person_id = match find_matching_person(conn, &face.embedding) {
@@ -138,14 +137,11 @@ pub fn detect_faces(
         let face_id = uuid::Uuid::new_v4().to_string();
         let (x0, y0, x1, y1) = face.bbox;
         let crop_path = crop_dir.join(format!("{face_id}.jpg"));
-        if let Ok(cropped) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            img.crop_imm(x0, y0, x1 - x0, y1 - y0)
-        })) {
-            let _ = cropped
-                .resize_to_fill(160, 160, image::imageops::FilterType::Triangle)
-                .to_rgb8()
-                .save_with_format(&crop_path, image::ImageFormat::Jpeg);
-        }
+        let _ = face
+            .crop
+            .resize_to_fill(160, 160, image::imageops::FilterType::Triangle)
+            .to_rgb8()
+            .save_with_format(&crop_path, image::ImageFormat::Jpeg);
 
         let now = chrono::Utc::now().to_rfc3339();
         let _ = conn.execute(

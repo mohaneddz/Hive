@@ -14,6 +14,7 @@ use tauri::State;
 const SETTING_CACHE_LIMIT: &str = "thumbnail_cache_limit_mb";
 const SETTING_SHORTCUTS: &str = "shortcuts";
 const SETTING_NSFW_THRESHOLD: &str = "nsfw_threshold";
+const SETTING_BACKGROUND_AI: &str = "background_ai";
 const SETTING_NSFW_AUTO_HIDE: &str = "nsfw_auto_hide";
 
 /// 0 means "no limit". Anything else is a ceiling in megabytes.
@@ -79,6 +80,32 @@ pub fn set_nsfw_policy(
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     write_setting(&conn, SETTING_NSFW_THRESHOLD, &threshold.to_string())?;
     write_setting(&conn, SETTING_NSFW_AUTO_HIDE, if auto_hide { "true" } else { "false" })
+}
+
+/* -------------------------------------------------------- background AI -- */
+
+/// On unless the user turned it off.
+pub fn background_ai(conn: &Connection) -> bool {
+    read_setting(conn, SETTING_BACKGROUND_AI).as_deref() != Some("false")
+}
+
+#[tauri::command]
+pub fn get_background_ai(state: State<'_, AppState>) -> Result<bool, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    Ok(background_ai(&conn))
+}
+
+/// Turning it off also ends a run in progress, which checks this setting before every photo.
+#[tauri::command]
+pub fn set_background_ai(app: tauri::AppHandle, state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        write_setting(&conn, SETTING_BACKGROUND_AI, if enabled { "true" } else { "false" })?;
+    }
+    if enabled {
+        crate::commands::media::enricher(&app, &state).request();
+    }
+    Ok(())
 }
 
 /* ------------------------------------------------------ thumbnail cache -- */
@@ -233,6 +260,16 @@ mod tests {
         let policy = nsfw_policy(&conn);
         assert_eq!(policy.threshold, 0.85);
         assert!(policy.auto_hide);
+    }
+
+    #[test]
+    fn background_ai_runs_until_it_is_turned_off() {
+        let conn = memory_db();
+        assert!(background_ai(&conn));
+        write_setting(&conn, SETTING_BACKGROUND_AI, "false").unwrap();
+        assert!(!background_ai(&conn));
+        write_setting(&conn, SETTING_BACKGROUND_AI, "true").unwrap();
+        assert!(background_ai(&conn));
     }
 
     #[test]

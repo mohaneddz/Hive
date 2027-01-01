@@ -142,6 +142,9 @@ impl Enricher {
     /// Returns false when the user cancelled.
     fn run(&self) -> anyhow::Result<bool> {
         let conn = db::open(&self.db_path)?;
+        if !commands::preferences::background_ai(&conn) {
+            return Ok(true);
+        }
         let mut work = Vec::new();
         for step in STEPS {
             if step.is_downloaded(&self.app_data_dir) {
@@ -205,7 +208,8 @@ impl Enricher {
         let mut last_report = Instant::now();
 
         for (index, (id, path)) in pending.iter().enumerate() {
-            if self.cancelled_jobs.lock().unwrap().remove(job_id) {
+            let cancelled = self.cancelled_jobs.lock().unwrap().remove(job_id);
+            if cancelled || !commands::preferences::background_ai(conn) {
                 return false;
             }
             ai.touch();
