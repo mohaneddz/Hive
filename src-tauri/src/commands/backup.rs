@@ -72,6 +72,31 @@ mod tests {
         drop(conn);
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn a_staged_restore_replaces_the_library_and_a_failed_one_keeps_it() {
+        let base = std::env::temp_dir().join(format!("hive_restore_fixture_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let db_path = base.join("hive.db");
+        let staged = base.join(PENDING_RESTORE_FILE);
+        std::fs::write(&db_path, "current").unwrap();
+        std::fs::write(base.join("hive.db-wal"), "log").unwrap();
+
+        // A folder in the way of the log makes the swap fail halfway.
+        let blocker = base.join("hive.db.replaced-wal");
+        std::fs::create_dir(&blocker).unwrap();
+        std::fs::write(&staged, "backup").unwrap();
+        assert!(take_pending_restore(&base, &db_path).is_err());
+        assert_eq!(std::fs::read_to_string(&db_path).unwrap(), "current");
+        assert!(base.join("hive.db-wal").exists());
+
+        std::fs::remove_dir(&blocker).unwrap();
+        assert!(take_pending_restore(&base, &db_path).unwrap());
+        assert_eq!(std::fs::read_to_string(&db_path).unwrap(), "backup");
+        assert!(!base.join("hive.db-wal").exists() && !staged.exists());
+        assert!(!take_pending_restore(&base, &db_path).unwrap());
+        let _ = std::fs::remove_dir_all(base);
+    }
 }
 
 /// Reads a backup without committing to it, so the UI can say what is inside
@@ -145,14 +170,28 @@ pub fn take_pending_restore(app_data_dir: &Path, db_path: &Path) -> std::io::Res
         return Ok(false);
     }
 
-    // The side files belong to the database being replaced; leaving them behind
-    // would let SQLite replay a log that no longer matches.
-    for suffix in ["-wal", "-shm"] {
-        let side_file = PathBuf::from(format!("{}{suffix}", db_path.to_string_lossy()));
-        let _ = std::fs::remove_file(side_file);
+    // The side files belong to the database being replaced; leaving them behind would let SQLite
+    // replay a log that no longer matches. Everything is moved, not deleted, until the swap worked.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let swap = (|| {
+        for suffix in ["", "-wal", "-shm"] {
+            let current = PathBuf::from(format!("{}{suffix}", db_path.to_string_lossy()));
+            if current.exists() {
+                let aside = PathBuf::from(format!("{}.replaced{suffix}", db_path.to_string_lossy()));
+                std::fs::rename(&current, &aside)?;
+                moved.push((current, aside));
+            }
+        }
+        std::fs::rename(&staged, db_path)
+    })();
+    if let Err(error) = swap {
+        for (current, aside) in moved {
+            let _ = std::fs::rename(aside, current);
+        }
+        return Err(error);
     }
-    let _ = std::fs::remove_file(db_path);
-
-    std::fs::rename(&staged, db_path)?;
+    for (_, aside) in moved {
+        let _ = std::fs::remove_file(aside);
+    }
     Ok(true)
 }

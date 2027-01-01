@@ -24,7 +24,7 @@ pub fn is_supported_media(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn hash_file(path: &Path) -> std::io::Result<String> {
+pub fn hash_file(path: &Path) -> std::io::Result<String> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();

@@ -8,9 +8,7 @@ import type { LibraryStats } from "@/types/media";
  * Library counters, kept live.
  *
  * Listens to two events: `media:changed` when files are added or removed, and
- * `media:flagged` when only a flag moved — favorites, hidden, archived. The
- * second one exists so a heart click refreshes these totals without making
- * grids refetch a whole page.
+ * `media:flagged` when only a flag moved — favorites, hidden, archived.
  */
 export function useLibraryStats() {
   const [stats, setStats] = useState<LibraryStats | null>(null);

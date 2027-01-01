@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  Archive,
+  ArchiveRestore,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Eye,
+  EyeOff,
   Heart,
   Info,
   Maximize2,
@@ -31,7 +35,7 @@ import { useShortcuts } from "@/hooks/useShortcuts";
 import { MediaViewerContextMenu } from "@/components/media/MediaViewerContextMenu";
 import { MediaViewerFilmstrip } from "@/components/media/MediaViewerFilmstrip";
 import { MediaViewerInfoDrawer } from "@/components/media/MediaViewerInfoDrawer";
-import { getMediaDetail, getMediaPage, getViewableMediaUrl, readMediaUrl, setFavorite, setTrashed } from "@/lib/tauri";
+import { getMediaDetail, getMediaPage, getViewableMediaUrl, readMediaUrl, setArchived, setFavorite, setHidden, setTrashed, touchLastViewed } from "@/lib/tauri";
 import type { MediaItem } from "@/types/media";
 import { cn } from "@/utils/cn";
 import { formatDateTime } from "@/utils/format";
@@ -78,6 +82,11 @@ export function ViewerPage() {
       .catch((cause) => { if (!cancelled) setFailure(String(cause)); });
     return () => { cancelled = true; };
   }, [id, item?.id, item?.hash]);
+
+  // Feeds "Continue where you left off" and the "Recently viewed" sort. Losing one is harmless.
+  useEffect(() => {
+    if (id) void touchLastViewed(id).catch(() => {});
+  }, [id]);
 
   const closeViewer = useCallback(() => {
     if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
@@ -268,6 +277,35 @@ export function ViewerPage() {
     await setFavorite(item.id, next);
     setItem({ ...item, isFavorite: next });
     showToast(next ? "Added to Favorites" : "Removed from Favorites");
+  };
+
+  const updateItem = (next: MediaItem) => {
+    setItem(next);
+    setNeighbors((prev) => prev.map((entry) => (entry.id === next.id ? next : entry)));
+  };
+
+  const toggleHidden = async () => {
+    if (!item) return;
+    const isHidden = !item.isHidden;
+    try {
+      await setHidden(item.id, isHidden);
+      updateItem({ ...item, isHidden });
+      showToast(isHidden ? "Hidden. Find it in Collections › Hidden" : "Back in your library");
+    } catch {
+      showToast("Couldn’t change this photo");
+    }
+  };
+
+  const toggleArchived = async () => {
+    if (!item) return;
+    const isArchived = !item.isArchived;
+    try {
+      await setArchived(item.id, isArchived);
+      updateItem({ ...item, isArchived });
+      showToast(isArchived ? "Archived. Find it in Collections › Archive" : "Back in your library");
+    } catch {
+      showToast("Couldn’t change this photo");
+    }
   };
 
   const trash = async () => {
@@ -476,6 +514,24 @@ export function ViewerPage() {
           </button>
 
           <button
+            onClick={toggleArchived}
+            className="rounded-xl border border-ink/[.3] bg-panel/60 p-2 text-ink-soft hover:text-honey hover:border-honey/40 transition"
+            title={item.isArchived ? "Unarchive" : "Archive"}
+            aria-label={item.isArchived ? "Unarchive" : "Archive"}
+          >
+            {item.isArchived ? <ArchiveRestore size={17} /> : <Archive size={17} />}
+          </button>
+
+          <button
+            onClick={toggleHidden}
+            className="rounded-xl border border-ink/[.3] bg-panel/60 p-2 text-ink-soft hover:text-honey hover:border-honey/40 transition"
+            title={item.isHidden ? "Unhide" : "Hide"}
+            aria-label={item.isHidden ? "Unhide" : "Hide"}
+          >
+            {item.isHidden ? <Eye size={17} /> : <EyeOff size={17} />}
+          </button>
+
+          <button
             onClick={trash}
             className="rounded-xl border border-ink/[.3] bg-panel/60 p-2 text-ink-soft hover:text-honey hover:border-honey/40 transition"
             title="Move to Trash"
@@ -644,6 +700,8 @@ export function ViewerPage() {
           onRotate={handleRotateCw}
           onToggleFavorite={toggleFavorite}
           onToggleInfo={() => setIsInfoOpen((prev) => !prev)}
+          onToggleArchived={toggleArchived}
+          onToggleHidden={toggleHidden}
           onTrash={trash}
           onCopyPath={handleCopyPath}
           onCopyImage={handleCopyImage}

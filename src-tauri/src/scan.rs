@@ -180,6 +180,96 @@ pub fn index_paths(
     Ok(outcome)
 }
 
+struct MissingItem {
+    id: String,
+    path: PathBuf,
+    size: i64,
+    hash: String,
+}
+
+/// Brings the index in line with files that disappeared from disk. Only entries for which
+/// `suspect` is true are checked. An entry whose content turns up at one of the `present` paths
+/// was moved or renamed and keeps its albums, favorites and edits; the rest are removed.
+/// Returns whether anything changed.
+pub fn sync_missing(
+    db_path: &Path,
+    folder_id: &str,
+    root: &Path,
+    present: &[PathBuf],
+    suspect: impl Fn(&Path) -> bool,
+) -> anyhow::Result<bool> {
+    let mut conn = db::open(db_path)?;
+    let mut missing: Vec<MissingItem> = conn
+        .prepare("SELECT id, path, size, hash FROM media_items WHERE folder_id = ?1")?
+        .query_map([folder_id], |row| {
+            Ok(MissingItem {
+                id: row.get(0)?,
+                path: PathBuf::from(row.get::<_, String>(1)?),
+                size: row.get(2)?,
+                hash: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let indexed = missing.len();
+    missing.retain(|item| suspect(&item.path) && matches!(item.path.try_exists(), Ok(false)));
+    if missing.is_empty() {
+        return Ok(false);
+    }
+    // An unplugged drive or unmounted share looks like every file was deleted at once.
+    let all_gone = missing.len() == indexed && indexing::walk_folder(root).next().is_none();
+    if !root.is_dir() || (all_gone && indexed > 1) {
+        return Ok(false);
+    }
+
+    let mut moves: Vec<(String, PathBuf)> = Vec::new();
+    for path in present {
+        let Ok(size) = path.metadata().map(|metadata| metadata.len() as i64) else { continue };
+        if !missing.iter().any(|item| item.size == size) || indexing::known_file(&conn, path)?.is_some() {
+            continue;
+        }
+        let Ok(hash) = indexing::hash_file(path) else { continue };
+        if let Some(index) = missing.iter().position(|item| item.size == size && item.hash == hash) {
+            moves.push((missing.swap_remove(index).id, path.clone()));
+        }
+    }
+
+    let removed = serde_json::to_string(&missing.iter().map(|item| &item.id).collect::<Vec<_>>())?;
+    let moved = serde_json::to_string(&moves.iter().map(|(id, _)| id).collect::<Vec<_>>())?;
+    let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for (id, path) in &moves {
+        let filename = path.file_name().unwrap_or_default().to_string_lossy();
+        transaction
+            .prepare_cached("UPDATE OR IGNORE media_items SET path = ?1, filename = ?2 WHERE id = ?3")?
+            .execute((path.to_string_lossy(), filename, id))?;
+    }
+    // One statement each: the FTS table has no index on `media_id`, so every query scans it.
+    transaction.execute(
+        "UPDATE media_fts SET filename = (SELECT filename FROM media_items WHERE id = media_id)
+         WHERE media_id IN (SELECT value FROM json_each(?1))",
+        [&moved],
+    )?;
+    let files: Vec<String> = transaction
+        .prepare(
+            "SELECT path FROM thumbnails WHERE media_id IN (SELECT value FROM json_each(?1))
+             UNION ALL
+             SELECT crop_path FROM faces
+              WHERE crop_path IS NOT NULL AND media_id IN (SELECT value FROM json_each(?1))",
+        )?
+        .query_map([&removed], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for table in ["media_fts WHERE media_id", "media_items WHERE id"] {
+        transaction.execute(
+            &format!("DELETE FROM {table} IN (SELECT value FROM json_each(?1))"),
+            [&removed],
+        )?;
+    }
+    transaction.commit()?;
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +323,41 @@ mod tests {
         assert_eq!(count(&db_path, "media_fts"), 40);
         let thumbnails = std::fs::read_dir(thumbnails::thumbnail_dir(&dir)).unwrap().count();
         assert_eq!(thumbnails, 80, "replaced thumbnails are removed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn renamed_files_keep_their_entry_and_deleted_ones_leave() {
+        let (dir, db_path, paths) = fixture(4);
+        index_paths(&db_path, &dir, "folder", &paths, false, || false, |_| {}).unwrap();
+        let conn = db::open(&db_path).unwrap();
+        let id_of = |name: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT m.id FROM media_items m JOIN media_fts f ON f.media_id = m.id AND f.filename = m.filename
+                 WHERE m.filename = ?1", [name], |row| row.get(0)).ok()
+        };
+        let before = id_of("0.png").unwrap();
+        let renamed = dir.join("sub").join("holiday.png");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::rename(&paths[0], &renamed).unwrap();
+        std::fs::remove_file(&paths[1]).unwrap();
+
+        assert!(sync_missing(&db_path, "folder", &dir, &[renamed.clone()], |_| true).unwrap());
+        assert_eq!(id_of("holiday.png"), Some(before));
+        assert_eq!(id_of("1.png"), None);
+        assert_eq!(count(&db_path, "media_items"), 3);
+        assert_eq!(count(&db_path, "media_fts"), 3);
+        assert_eq!(count(&db_path, "thumbnails"), 6);
+        assert_eq!(std::fs::read_dir(thumbnails::thumbnail_dir(&dir)).unwrap().count(), 6);
+        assert!(!sync_missing(&db_path, "folder", &dir, &[], |_| true).unwrap());
+
+        // Everything vanishing at once means the drive went away, not that the library is empty.
+        for path in [&paths[2], &paths[3], &renamed] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir_all(thumbnails::thumbnail_dir(&dir)).unwrap();
+        assert!(!sync_missing(&db_path, "folder", &dir, &[], |_| true).unwrap());
+        assert_eq!(count(&db_path, "media_items"), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -49,6 +49,8 @@ import {
   listAllTags,
   listMediaByTagPage,
   listSmartAlbums,
+  setArchived,
+  setHidden,
   setSmartAlbumCover,
   suggestSmartAlbums,
   updateAlbum,
@@ -407,6 +409,39 @@ export function CollectionsPage() {
     setAlbums((prev) => prev.filter((entry) => entry.id !== album.id));
   };
 
+  /** Hidden and Archive are the only views where an item can be put back in the library. */
+  const putBack = view === "hidden" ? setHidden : view === "archive" ? setArchived : null;
+
+  const putBackSelected = async () => {
+    if (!putBack) return;
+    const ids = [...selected];
+    const outcomes = await Promise.allSettled(ids.map((mediaId) => putBack(mediaId, false)));
+    const restored = new Set(ids.filter((_, index) => outcomes[index].status === "fulfilled"));
+    setItems((prev) => prev.filter((item) => !restored.has(item.id)));
+    setCollectionTotal((prev) => prev - restored.size);
+    if (restored.size === ids.length) {
+      stopSelecting();
+    } else {
+      setSelected(new Set(ids.filter((mediaId) => !restored.has(mediaId))));
+      setFailure(`${ids.length - restored.size} of ${ids.length} items could not be put back.`);
+    }
+  };
+
+  const putBackActions = !putBack || items.length === 0 ? undefined : selecting ? (
+    <div className="flex items-center gap-2">
+      <Button onClick={() => void putBackSelected()} disabled={selected.size === 0}>
+        Put back in library
+      </Button>
+      <Button variant="ghost" icon={<X size={15} />} onClick={stopSelecting}>
+        Done
+      </Button>
+    </div>
+  ) : (
+    <Button variant="secondary" onClick={() => setSelecting(true)}>
+      Select
+    </Button>
+  );
+
   /* ---------------------------------------------------- tag view opened -- */
 
   if (tagParam) {
@@ -576,6 +611,7 @@ export function CollectionsPage() {
           description={
             loading ? config.description : `${formatCount(collectionTotal, "item")}. ${config.description}`
           }
+          action={putBackActions}
         />
         {failure ? (
           <PageError message={failure} onRetry={() => void loadSmartView(view)} />
@@ -588,7 +624,13 @@ export function CollectionsPage() {
             description={config.description}
           />
         ) : (
-          <><MediaGrid items={items} className="mt-7" onFavoriteChange={applyFavorite} />{moreButton}</>
+          <><MediaGrid
+            items={items}
+            className="mt-7"
+            onFavoriteChange={applyFavorite}
+            selected={selecting ? selected : undefined}
+            onToggleSelect={selecting ? toggleSelect : undefined}
+          />{moreButton}</>
         )}
       </div>
     );

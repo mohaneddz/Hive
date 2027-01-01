@@ -219,6 +219,7 @@ pub fn list_people(state: State<'_, AppState>) -> Result<Vec<PersonSummary>, Str
         .prepare(
             "SELECT p.id, p.name, COUNT(f.id) as face_count, MIN(f.id) as cover_face_id
              FROM people p JOIN faces f ON f.person_id = p.id
+             JOIN media_items m ON m.id = f.media_id AND m.is_trashed = 0 AND m.is_hidden = 0
              GROUP BY p.id
              ORDER BY face_count DESC",
         )
@@ -298,7 +299,7 @@ pub fn get_person_media(state: State<'_, AppState>, person_id: String) -> Result
         .prepare(
             "SELECT DISTINCT m.id FROM media_items m
              JOIN faces f ON f.media_id = m.id
-             WHERE f.person_id = ?1 AND m.is_trashed = 0
+             WHERE f.person_id = ?1 AND m.is_trashed = 0 AND m.is_hidden = 0
              ORDER BY COALESCE(m.taken_at, m.created_at) DESC",
         )
         .map_err(|e| e.to_string())?;

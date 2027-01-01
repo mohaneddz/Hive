@@ -4,6 +4,7 @@
 |---|---|
 | Folder scan | Walks folders without retaining every file path. A size and nanosecond mtime check skips unchanged files. Changed files are hashed and decoded once for dimensions, perceptual hash, and thumbnails. Worker threads (three eighths of the CPU threads, below normal priority) do this in parallel, WebP is scaled while it decodes, and one writer commits the results in batches. A rescan retries previously indexed AVIF, HEIC, and RAW items with missing dimensions. |
 | Live watcher | Uses the same pipeline, and collects bursts of events into one batch. A create or modify notification forces a hash check, including when another editor preserves the file's mtime. |
+| Removed files | Watched folders are rescanned at startup. An entry whose file disappeared is removed, unless the same content turns up at a new path: then it was moved and keeps its albums and edits. If a whole folder is suddenly empty, Hive assumes the drive is disconnected and removes nothing. |
 | Thumbnails | Generates 240 and 800 pixel JPEGs, keyed by the source hash. Missing cached thumbnails regenerate when viewed. Video thumbnails use system FFmpeg. |
 | Grid loading | Requests scoped thumbnail URLs near the viewport. The WebView reads and caches the assets. |
 | Viewer | Streams standard image and video originals via the asset protocol. TIFF, HEIC, and RAW use cached JPEG previews up to 4096 pixels. The operating system WebView supplies video and AVIF codecs. |

@@ -3,6 +3,7 @@ use crate::state::AppState;
 use crate::{db, indexing, jobs, scan, thumbnails};
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_log::log;
 
 pub(crate) fn row_to_media_item(conn: &Connection, id: &str) -> rusqlite::Result<MediaItem> {
     let mut item = conn.prepare_cached(
@@ -80,57 +81,69 @@ pub(crate) fn row_to_media_item(conn: &Connection, id: &str) -> rusqlite::Result
     Ok(item)
 }
 
-#[tauri::command]
-pub fn scan_folder(
+/// Everything a scan needs, cloned out of the app state so it can run on its own thread.
+struct Scanner {
     app: AppHandle,
-    state: State<'_, AppState>,
-    folder_id: String,
-) -> Result<String, String> {
-    let db_path = state.db_path.clone();
-    let app_data_dir = state.app_data_dir.clone();
-    let cancelled_jobs = state.cancelled_jobs.clone();
-    let ai = state.ai.clone();
+    db_path: std::path::PathBuf,
+    app_data_dir: std::path::PathBuf,
+    cancelled_jobs: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    ai: std::sync::Arc<crate::ai::AiState>,
+}
 
-    let folder_path: String = {
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row("SELECT path FROM folders WHERE id = ?1", params![folder_id], |r| {
-            r.get(0)
-        })
-        .map_err(|e| e.to_string())?
-    };
+impl Scanner {
+    fn new(app: &AppHandle, state: &AppState) -> Self {
+        Self {
+            app: app.clone(),
+            db_path: state.db_path.clone(),
+            app_data_dir: state.app_data_dir.clone(),
+            cancelled_jobs: state.cancelled_jobs.clone(),
+            ai: state.ai.clone(),
+        }
+    }
 
-    let conn = db::open(&db_path).map_err(|e| e.to_string())?;
-    let job_id = jobs::create_job(&conn, "scan_folder").map_err(|e| e.to_string())?;
-    let job_id_ret = job_id.clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let Ok(conn) = db::open(&db_path) else { return };
-        let root = std::path::Path::new(&folder_path);
-        let was_cancelled = || cancelled_jobs.lock().unwrap().contains(&job_id);
+    fn run(&self, folder_id: &str, folder_path: &str, job_id: &str) {
+        let Scanner { app, db_path, app_data_dir, cancelled_jobs, ai } = self;
+        let Ok(conn) = db::open(db_path) else { return };
+        let root = std::path::Path::new(folder_path);
+        let was_cancelled = || cancelled_jobs.lock().unwrap().contains(job_id);
         let cancel_scan = |current, total| {
-            cancelled_jobs.lock().unwrap().remove(&job_id);
-            jobs::emit_progress(&app, &conn, &job_id, "scan_folder", "cancelled", current, total, None);
+            cancelled_jobs.lock().unwrap().remove(job_id);
+            jobs::emit_progress(app, &conn, job_id, "scan_folder", "cancelled", current, total, None);
         };
-        jobs::emit_progress(&app, &conn, &job_id, "scan_folder", "running", 0, 0, Some("Finding media files".into()));
+        if !root.is_dir() {
+            let message = format!("{folder_path} is not available");
+            jobs::fail_job(&conn, job_id, &message);
+            jobs::emit_progress(app, &conn, job_id, "scan_folder", "failed", 0, 0, Some(message));
+            return;
+        }
+        jobs::emit_progress(app, &conn, job_id, "scan_folder", "running", 0, 0, Some("Finding media files".into()));
         // The full list gives progress a stable total and lets the workers share it.
         let paths: Vec<_> = indexing::walk_folder(root).take_while(|_| !was_cancelled()).collect();
         let total = paths.len() as i64;
+        let walked: std::collections::HashSet<_> = paths.iter().map(|path| path.as_path()).collect();
         if was_cancelled() {
             cancel_scan(0, total);
             return;
         }
 
-        jobs::emit_progress(&app, &conn, &job_id, "scan_folder", "running", 0, total, None);
+        jobs::emit_progress(app, &conn, job_id, "scan_folder", "running", 0, total, None);
+        match scan::sync_missing(db_path, folder_id, root, &paths, |path| !walked.contains(path)) {
+            Ok(true) => {
+                let _ = tauri::Emitter::emit(app, "media:changed", folder_id);
+            }
+            Ok(false) => {}
+            Err(error) => log::error!("could not clean up folder {folder_id}: {error:#}"),
+        }
         let ai_ready = ai.clip.lock().unwrap().is_some() || ai.ocr.lock().unwrap().is_some();
         let result = scan::index_paths(
-            &db_path, &app_data_dir, &folder_id, &paths, false, was_cancelled,
+            db_path, app_data_dir, folder_id, &paths, false, was_cancelled,
             |progress| {
                 jobs::emit_progress(
-                    &app, &conn, &job_id, "scan_folder", "running", progress.processed as i64, total,
+                    app, &conn, job_id, "scan_folder", "running", progress.processed as i64, total,
                     progress.last_path.file_name().map(|name| name.to_string_lossy().to_string()),
                 );
                 if progress.changed {
-                    let _ = tauri::Emitter::emit(&app, "media:changed", &folder_id);
+                    let _ = tauri::Emitter::emit(app, "media:changed", folder_id);
                 }
             },
         );
@@ -145,10 +158,10 @@ pub fn scan_folder(
         }
 
         if let Some(error) = &outcome.first_error {
-            jobs::fail_job(&conn, &job_id, error);
+            jobs::fail_job(&conn, job_id, error);
         }
         let status = if outcome.first_error.is_some() { "failed" } else { "completed" };
-        jobs::emit_progress(&app, &conn, &job_id, "scan_folder", status, processed, total, outcome.first_error);
+        jobs::emit_progress(app, &conn, job_id, "scan_folder", status, processed, total, outcome.first_error);
         let newly_indexed = outcome.indexed;
 
         // AI enrichment (CLIP embeddings + OCR) runs as its own job *after* the scan reports
@@ -161,16 +174,16 @@ pub fn scan_folder(
             for (i, (media_id, path)) in newly_indexed.iter().enumerate() {
                 if cancelled_jobs.lock().unwrap().remove(&enrich_job) {
                     jobs::cancel_job(&conn, &enrich_job);
-                    jobs::emit_progress(&app, &conn, &enrich_job, "enrich_media", "cancelled", i as i64, enrich_total, None);
+                    jobs::emit_progress(app, &conn, &enrich_job, "enrich_media", "cancelled", i as i64, enrich_total, None);
                     break;
                 }
-                crate::commands::ai::try_embed_image(&ai, &conn, media_id, path);
-                crate::commands::ai::try_extract_ocr_text(&ai, &conn, media_id, path);
+                crate::commands::ai::try_embed_image(ai, &conn, media_id, path);
+                crate::commands::ai::try_extract_ocr_text(ai, &conn, media_id, path);
                 // Must follow embedding: tagging compares the image's CLIP vector
                 // against the tag vocabulary, so the vector has to exist first.
-                crate::commands::tagging::try_auto_tag(&ai, &conn, media_id);
+                crate::commands::tagging::try_auto_tag(ai, &conn, media_id);
                 jobs::emit_progress(
-                    &app,
+                    app,
                     &conn,
                     &enrich_job,
                     "enrich_media",
@@ -180,11 +193,54 @@ pub fn scan_folder(
                     None,
                 );
             }
-            jobs::emit_progress(&app, &conn, &enrich_job, "enrich_media", "completed", enrich_total, enrich_total, None);
+            jobs::emit_progress(app, &conn, &enrich_job, "enrich_media", "completed", enrich_total, enrich_total, None);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn scan_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_id: String,
+) -> Result<String, String> {
+    let (folder_path, job_id): (String, String) = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let path = conn
+            .query_row("SELECT path FROM folders WHERE id = ?1", params![folder_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        (path, jobs::create_job(&conn, "scan_folder").map_err(|e| e.to_string())?)
+    };
+
+    let scanner = Scanner::new(&app, &state);
+    let started = job_id.clone();
+    tauri::async_runtime::spawn_blocking(move || scanner.run(&folder_id, &folder_path, &job_id));
+    Ok(started)
+}
+
+/// Catches up with everything that changed while Hive was closed, one folder after the other.
+/// Folders on a drive that is not connected are left alone.
+pub fn scan_watched_folders(app: &AppHandle, state: &AppState) {
+    let scanner = Scanner::new(app, state);
+    std::thread::spawn(move || {
+        let folders = || -> rusqlite::Result<Vec<(String, String)>> {
+            db::open(&scanner.db_path)?
+                .prepare("SELECT id, path FROM folders WHERE is_watched = 1")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        };
+        for (folder_id, folder_path) in folders().unwrap_or_default() {
+            if !std::path::Path::new(&folder_path).is_dir() {
+                continue;
+            }
+            let job = db::open(&scanner.db_path)
+                .map_err(anyhow::Error::from)
+                .and_then(|conn| jobs::create_job(&conn, "scan_folder"));
+            if let Ok(job_id) = job {
+                scanner.run(&folder_id, &folder_path, &job_id);
+            }
         }
     });
-
-    Ok(job_id_ret)
 }
 
 #[tauri::command]
@@ -291,18 +347,7 @@ pub fn search_media(
 ) -> Result<Vec<MediaItem>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
 
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Ok(vec![]);
-    }
-    let fts_query = format!(
-        "{}*",
-        trimmed
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("* ")
-            .replace('"', "")
-    );
+    let Some(fts_query) = crate::commands::search::fts_query(&query) else { return Ok(vec![]) };
 
     let mut stmt = conn
         .prepare(
@@ -468,9 +513,8 @@ pub fn get_thumbnail_path(
 
 /// Emitted when a flag changes but the set of files did not.
 ///
-/// Deliberately separate from `media:changed`: grids react to that one by
-/// refetching a whole page, which would make every heart click flicker and reset
-/// scrolling. Counters listen to this instead and only re-read their totals.
+/// Separate from `media:changed`, so that pages which only care about files do not react to
+/// every heart click.
 pub const EVENT_MEDIA_FLAGGED: &str = "media:flagged";
 
 /// Moves an item to the trash (`trashed = true`) or restores it. Nothing is
