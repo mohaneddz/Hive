@@ -1,4 +1,6 @@
-use rusqlite::{params, Connection};
+use crate::image_decode::fit_within;
+use image::DynamicImage;
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -22,7 +24,7 @@ pub fn viewer_preview(app_data_dir: &Path, media_id: &str, hash: &str, source: &
 
     let temporary = dir.join(format!("{media_id}_{}_preview.jpg", uuid::Uuid::new_v4()));
     let image = crate::image_decode::open(source)?;
-    if let Err(error) = image.thumbnail(4096, 4096).to_rgb8().save_with_format(&temporary, image::ImageFormat::Jpeg) {
+    if let Err(error) = fit_within(&image, 4096).to_rgb8().save_with_format(&temporary, image::ImageFormat::Jpeg) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error.into());
     }
@@ -35,48 +37,53 @@ pub fn viewer_preview(app_data_dir: &Path, media_id: &str, hash: &str, source: &
     Ok(target)
 }
 
-fn save_thumbnails(
+/// Encodes both thumbnail sizes without touching the database, so scan workers can run it
+/// in parallel.
+pub fn write_files(
+    app_data_dir: &Path,
+    media_id: &str,
+    hash: &str,
+    image: &DynamicImage,
+) -> anyhow::Result<Vec<(&'static str, PathBuf)>> {
+    let out_dir = thumbnail_dir(app_data_dir);
+    std::fs::create_dir_all(&out_dir)?;
+    let short_hash: String = hash.chars().filter(|ch| ch.is_ascii_hexdigit()).take(16).collect();
+
+    let medium = fit_within(image, SIZE_MD.1);
+    let small = fit_within(&medium, SIZE_SM.1);
+    let mut files = Vec::with_capacity(2);
+    for (label, thumb) in [(SIZE_SM.0, small), (SIZE_MD.0, medium)] {
+        let out_path = out_dir.join(format!("{media_id}_{short_hash}_{label}.jpg"));
+        thumb.to_rgb8().save_with_format(&out_path, image::ImageFormat::Jpeg)?;
+        files.push((label, out_path));
+    }
+    Ok(files)
+}
+
+/// Points the database at freshly written thumbnails and removes the files they replace.
+pub fn record_files(
     conn: &Connection,
     app_data_dir: &Path,
     media_id: &str,
-    img: &image::DynamicImage,
+    files: &[(&'static str, PathBuf)],
 ) -> anyhow::Result<()> {
     let out_dir = thumbnail_dir(app_data_dir);
-    std::fs::create_dir_all(&out_dir)?;
-
-    let hash: String = conn.query_row(
-        "SELECT hash FROM media_items WHERE id = ?1",
-        params![media_id],
-        |row| row.get(0),
-    )?;
-    let short_hash: String = hash.chars().filter(|ch| ch.is_ascii_hexdigit()).take(16).collect();
-
-    let medium = img.thumbnail(SIZE_MD.1, SIZE_MD.1);
-    let small = medium.thumbnail(SIZE_SM.1, SIZE_SM.1);
-    for (label, thumb) in [(SIZE_SM.0, &small), (SIZE_MD.0, &medium)] {
-        let file_name = format!("{media_id}_{short_hash}_{label}.jpg");
-        let out_path = out_dir.join(&file_name);
-        thumb.to_rgb8().save_with_format(&out_path, image::ImageFormat::Jpeg)?;
-
-        let previous: Option<String> = conn.query_row(
-            "SELECT path FROM thumbnails WHERE media_id = ?1 AND size = ?2",
-            params![media_id, label],
-            |row| row.get(0),
-        ).ok();
-
-        conn.execute(
+    for (label, out_path) in files {
+        let previous: Option<String> = conn
+            .prepare_cached("SELECT path FROM thumbnails WHERE media_id = ?1 AND size = ?2")?
+            .query_row(params![media_id, label], |row| row.get(0))
+            .optional()?;
+        conn.prepare_cached(
             "INSERT INTO thumbnails (media_id, size, path) VALUES (?1, ?2, ?3)
              ON CONFLICT(media_id, size) DO UPDATE SET path = excluded.path",
-            params![media_id, label, out_path.to_string_lossy()],
-        )?;
-        if let Some(old) = previous {
-            let old = PathBuf::from(old);
-            if old != out_path && old.parent() == Some(out_dir.as_path()) {
+        )?
+        .execute(params![media_id, label, out_path.to_string_lossy()])?;
+        if let Some(old) = previous.map(PathBuf::from) {
+            if old != *out_path && old.parent() == Some(out_dir.as_path()) {
                 let _ = std::fs::remove_file(old);
             }
         }
     }
-
     Ok(())
 }
 
@@ -84,9 +91,15 @@ pub fn generate_from_decoded_image(
     conn: &Connection,
     app_data_dir: &Path,
     media_id: &str,
-    image: &image::DynamicImage,
+    image: &DynamicImage,
 ) -> anyhow::Result<()> {
-    save_thumbnails(conn, app_data_dir, media_id, image)
+    let hash: String = conn.query_row(
+        "SELECT hash FROM media_items WHERE id = ?1",
+        params![media_id],
+        |row| row.get(0),
+    )?;
+    let files = write_files(app_data_dir, media_id, &hash, image)?;
+    record_files(conn, app_data_dir, media_id, &files)
 }
 
 /// Generate sm/md thumbnails for an image media item and record them in the DB.
@@ -96,21 +109,36 @@ pub fn generate_for_image(
     media_id: &str,
     source_path: &Path,
 ) -> anyhow::Result<bool> {
-    let img = match crate::image_decode::open(source_path) {
-        Ok(img) => img,
+    let img = match crate::image_decode::open_scaled(source_path, SIZE_MD.1) {
+        Ok(scaled) => scaled.image,
         Err(error) => {
             eprintln!("[thumbnails] failed to decode image {source_path:?}: {error:#}");
             return Ok(false);
         }
     };
-    save_thumbnails(conn, app_data_dir, media_id, &img)?;
+    generate_from_decoded_image(conn, app_data_dir, media_id, &img)?;
     Ok(true)
+}
+
+/// An `ffmpeg` command that, on Windows, neither flashes a console window over the app nor
+/// competes with it for CPU.
+pub fn ffmpeg_command() -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    command
 }
 
 pub fn ffmpeg_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        std::process::Command::new("ffmpeg")
+        ffmpeg_command()
             .arg("-version")
             .output()
             .map(|o| o.status.success())
@@ -127,8 +155,15 @@ pub fn generate_for_video(
     media_id: &str,
     source_path: &Path,
 ) -> anyhow::Result<bool> {
+    let Some(frame) = video_frame(source_path)? else { return Ok(false) };
+    generate_from_decoded_image(conn, app_data_dir, media_id, &frame)?;
+    Ok(true)
+}
+
+/// Extracts one frame of at most 800px, or `None` when ffmpeg is missing or cannot read the file.
+pub fn video_frame(source_path: &Path) -> anyhow::Result<Option<DynamicImage>> {
     if !ffmpeg_available() {
-        return Ok(false);
+        return Ok(None);
     }
 
     let frame_path = std::env::temp_dir().join(format!("hive_frame_{}.jpg", uuid::Uuid::new_v4()));
@@ -136,8 +171,8 @@ pub fn generate_for_video(
     // Grab a frame 1s in (skips solid-color opening frames some videos have) with a fallback to
     // the very first frame for clips shorter than that.
     let attempts: [&[&str]; 2] = [
-        &["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", "00:00:01", "-i", "IN", "-frames:v", "1", "-vf", "scale='min(800,iw)':'min(800,ih)':force_original_aspect_ratio=decrease", "-q:v", "3", "OUT"],
-        &["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", "IN", "-frames:v", "1", "-vf", "scale='min(800,iw)':'min(800,ih)':force_original_aspect_ratio=decrease", "-q:v", "3", "OUT"],
+        &["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "1", "-ss", "00:00:01", "-i", "IN", "-frames:v", "1", "-vf", "scale='min(800,iw)':'min(800,ih)':force_original_aspect_ratio=decrease", "-q:v", "3", "OUT"],
+        &["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "1", "-i", "IN", "-frames:v", "1", "-vf", "scale='min(800,iw)':'min(800,ih)':force_original_aspect_ratio=decrease", "-q:v", "3", "OUT"],
     ];
 
     let mut extracted = false;
@@ -151,7 +186,7 @@ pub fn generate_for_video(
             })
             .collect();
 
-        let output = std::process::Command::new("ffmpeg").args(&resolved).output();
+        let output = ffmpeg_command().args(&resolved).output();
         match output {
             Ok(o) if o.status.success() && frame_path.is_file() => {
                 extracted = true;
@@ -171,17 +206,12 @@ pub fn generate_for_video(
     }
 
     if !extracted {
-        return Ok(false);
+        return Ok(None);
     }
 
-    let result = (|| -> anyhow::Result<bool> {
-        let img = image::open(&frame_path)?;
-        save_thumbnails(conn, app_data_dir, media_id, &img)?;
-        Ok(true)
-    })();
-
+    let frame = image::open(&frame_path);
     let _ = std::fs::remove_file(&frame_path);
-    result
+    Ok(Some(frame?))
 }
 
 #[cfg(test)]

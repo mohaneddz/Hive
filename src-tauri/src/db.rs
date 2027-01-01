@@ -190,6 +190,8 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> ru
 pub fn open(db_path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(db_path)?;
     conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    // Safe with WAL: a power cut can lose the last commit, never corrupt the library.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.execute_batch(MIGRATIONS)?;
     ensure_column(&conn, "media_items", "phash", "TEXT")?;

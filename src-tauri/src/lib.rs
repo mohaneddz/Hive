@@ -6,6 +6,7 @@ mod image_decode;
 mod indexing;
 mod jobs;
 mod models;
+mod scan;
 mod state;
 mod thumbnails;
 mod watcher;

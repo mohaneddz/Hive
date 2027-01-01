@@ -135,7 +135,7 @@ mod tests {
         .unwrap();
 
         for path in [&original, &near_dup, &unrelated] {
-            indexing::index_file(&conn, "f1", path).unwrap();
+            indexing::index_file(&conn, "f1", path, false).unwrap();
         }
 
         let group_count = recompute_duplicate_groups(&conn).unwrap();
