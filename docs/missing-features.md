@@ -2,18 +2,7 @@
 
 Audit of 2027-01-01. Items marked **live** were reproduced in a running release build against a
 disposable 400-file library. The rest were found by reading the code. Effort: S, M, L.
-Everything that was listed as broken, and the features the UI could not reach, were fixed the same day.
-
-## Incomplete
-
-- [ ] **Viewer navigation ignores where you came from** (S). Previous, next, filmstrip and slideshow
-  always use the newest 500 library items, even from an album, a search or a person.
-- [ ] **Tags you removed still count** in smart albums, album suggestions and chat (S).
-- [ ] **New photos are not enriched after a restart** (M). Scans only run AI models that already
-  happen to be in memory, and never run faces, captions or sensitive-content checks.
-- [ ] **Videos have no duration, size or capture date** (M).
-- [ ] **A failed model download keeps showing as running** (S). `fail_job` never emits an event.
-- [ ] **Removing a folder leaves its search rows, thumbnails and face crops behind** (S).
+Everything that was listed as broken, incomplete or unreachable from the UI was fixed the same day.
 
 ## Slow
 

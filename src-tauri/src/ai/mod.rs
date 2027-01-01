@@ -18,10 +18,6 @@ use llm::ChatModel;
 use nsfw::NsfwModel;
 use ocr::OcrModel;
 
-/// Models held in memory once loaded.
-///
-/// Aesthetic scoring is absent on purpose: it is a linear layer over a CLIP
-/// embedding, so there is no session to keep alive.
 /// Decode size for the models that look at 224px inputs. Decoding at full size took many times
 /// longer than running the model.
 const PREVIEW_SIZE: u32 = 800;
@@ -36,6 +32,10 @@ pub fn is_loaded<T>(model: &Mutex<Option<T>>) -> bool {
     }
 }
 
+/// Models held in memory once loaded.
+///
+/// Aesthetic scoring is absent on purpose: it is a linear layer over a CLIP
+/// embedding, so there is no session to keep alive.
 pub struct AiState {
     pub clip: Mutex<Option<ClipModel>>,
     pub ocr: Mutex<Option<OcrModel>>,

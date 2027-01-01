@@ -1,14 +1,18 @@
 mod ai;
+mod capture_date;
 mod commands;
 mod db;
 mod duplicates;
+mod enrich;
 mod image_decode;
 mod indexing;
 mod jobs;
+mod maintenance;
 mod models;
 mod scan;
 mod state;
 mod thumbnails;
+mod video;
 mod watcher;
 
 use state::AppState;
@@ -80,19 +84,6 @@ pub fn run() {
                 let _ = idle_ai.unload_if_idle(10 * 60);
             });
 
-            let watchers = watcher::WatcherRegistry::default();
-            let handle = app.handle().clone();
-            for (folder_id, folder_path) in existing_folders {
-                let _ = watchers.watch(
-                    handle.clone(),
-                    db_path.clone(),
-                    app_data_dir.clone(),
-                    folder_id,
-                    std::path::PathBuf::from(folder_path),
-                    ai_state.clone(),
-                );
-            }
-
             // Models are loaded on first use instead of all at startup. This
             // keeps an ordinary browsing session light even when every optional
             // model has been downloaded.
@@ -101,13 +92,19 @@ pub fn run() {
                 db_path,
                 app_data_dir,
                 conn: std::sync::Mutex::new(conn),
-                watchers,
+                watchers: watcher::WatcherRegistry::default(),
                 cancelled_jobs: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
                 ai: ai_state,
             });
 
+            let state = app.state::<AppState>();
+            for (folder_id, folder_path) in existing_folders {
+                let enricher = commands::media::enricher(app.handle(), &state);
+                let _ = state.watchers.watch(enricher, folder_id, std::path::PathBuf::from(folder_path));
+            }
+
             // Files can change while Hive is closed, and a scan may have been cut short.
-            commands::media::scan_watched_folders(app.handle(), &app.state::<AppState>());
+            commands::media::scan_watched_folders(app.handle(), &state);
 
             Ok(())
         })

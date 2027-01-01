@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { MediaCard } from "@/components/media/MediaCard";
+import { DefaultMediaSequence } from "@/components/media/MediaSequence";
 import type { MediaItem } from "@/types/media";
 import { cn } from "@/utils/cn";
 
@@ -31,17 +32,19 @@ export function MediaGrid({
   className?: string;
 }) {
   return (
-    <div className={cn("grid gap-4", COLUMN_CLASSES[columns], className)}>
-      {items.map((item) => (
-        <MediaCard
-          key={item.id}
-          item={item}
-          onFavoriteChange={onFavoriteChange}
-          selected={selected?.has(item.id)}
-          onToggleSelect={onToggleSelect}
-          overlayActions={renderOverlay?.(item)}
-        />
-      ))}
-    </div>
+    <DefaultMediaSequence items={items}>
+      <div className={cn("grid gap-4", COLUMN_CLASSES[columns], className)}>
+        {items.map((item) => (
+          <MediaCard
+            key={item.id}
+            item={item}
+            onFavoriteChange={onFavoriteChange}
+            selected={selected?.has(item.id)}
+            onToggleSelect={onToggleSelect}
+            overlayActions={renderOverlay?.(item)}
+          />
+        ))}
+      </div>
+    </DefaultMediaSequence>
   );
 }

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Loader2, Send, Sparkles } from "lucide-react";
 
 import { Card } from "@/components/ui/Card";
+import { MediaLink } from "@/components/media/MediaSequence";
 import { MediaThumb } from "@/components/media/MediaThumb";
 import { useAiStatus } from "@/hooks/useAiStatus";
 import { galleryChat } from "@/lib/tauri";
@@ -88,9 +89,9 @@ export function GalleryChatPanel() {
               {message.mediaIds && message.mediaIds.length > 0 && (
                 <div className="mt-2 grid grid-cols-4 gap-1.5">
                   {message.mediaIds.slice(0, 8).map((id) => (
-                    <Link key={id} to={`/media/${id}`} className="artwork-frame block aspect-square">
+                    <MediaLink key={id} mediaId={id} className="artwork-frame block aspect-square">
                       <MediaThumb mediaId={id} alt="Referenced photo" className="size-full object-cover" />
-                    </Link>
+                    </MediaLink>
                   ))}
                 </div>
               )}

@@ -274,7 +274,7 @@ export function EditorPage() {
         takenAtOverride ? new Date(takenAtOverride).toISOString() : null,
       );
       setAskingSave(false);
-      navigate(`/media/${result.id}`);
+      navigate(`/media/${result.id}`, { replace: true });
     } catch (cause) {
       await confirm(String(cause), { title: "Could not save", kind: "error" });
     } finally {
@@ -292,7 +292,7 @@ export function EditorPage() {
         description.trim() || null,
         takenAtOverride ? new Date(takenAtOverride).toISOString() : null,
       );
-      navigate(`/media/${id}`);
+      navigate(`/media/${id}`, { replace: true });
     } catch (cause) {
       await confirm(String(cause), { title: "Could not save details", kind: "error" });
     } finally {
@@ -365,7 +365,7 @@ export function EditorPage() {
     <div className="-mx-8 -my-7 flex h-[calc(100vh-40px)] flex-col bg-black/90">
       <div className="flex items-center justify-between gap-4 px-6 py-4 text-white">
         <button
-          onClick={() => navigate(`/media/${item.id}`)}
+          onClick={() => navigate(`/media/${item.id}`, { replace: true })}
           className="inline-flex items-center gap-1.5 text-xs font-bold text-white/70 transition hover:text-white"
         >
           <ArrowLeft size={14} /> Back to photo

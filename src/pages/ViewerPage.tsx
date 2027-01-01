@@ -29,6 +29,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 
+import { openedSequence } from "@/components/media/MediaSequence";
 import { AddToAlbumDialog } from "@/components/media/AddToAlbumDialog";
 import { useShortcuts } from "@/hooks/useShortcuts";
 
@@ -43,13 +44,17 @@ import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 const NAV_WINDOW = 500;
+const LOAD_AHEAD = 10;
 type StageBgMode = "adaptive" | "dark" | "checkerboard";
 
 export function ViewerPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  const [neighbors, setNeighbors] = useState<MediaItem[]>([]);
+  const [sequence] = useState(() => (id ? openedSequence(id) : null));
+  const [neighbors, setNeighbors] = useState<MediaItem[]>(sequence?.items ?? []);
+  const neighborsRef = useRef(neighbors);
+  neighborsRef.current = neighbors;
   const [item, setItem] = useState<MediaItem | null>(null);
   const [viewableUrl, setViewableUrl] = useState<string | null>(null);
 
@@ -98,7 +103,9 @@ export function ViewerPage() {
     setTimeout(() => setToastMessage(null), 2400);
   }, []);
 
+  // Step through the list this photo was opened from, or the library when there was none.
   useEffect(() => {
+    if (sequence) return;
     let cancelled = false;
     getMediaPage({ limit: NAV_WINDOW, offset: 0 })
       .then((page) => {
@@ -110,7 +117,7 @@ export function ViewerPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [sequence]);
 
   useEffect(() => {
     if (!id) return;
@@ -122,11 +129,9 @@ export function ViewerPage() {
     setContextMenu(null);
     setFailure(null);
 
-    const fromWindow = neighbors.find((entry) => entry.id === id);
-    if (fromWindow) {
-      setItem(fromWindow);
-      return;
-    }
+    // The list has enough to show the photo at once. Its flags may be older than an edit made here.
+    const listed = neighborsRef.current.find((entry) => entry.id === id);
+    if (listed) setItem(listed);
     getMediaDetail(id)
       .then((detail) => {
         if (!cancelled) setItem(detail);
@@ -137,15 +142,43 @@ export function ViewerPage() {
     return () => {
       cancelled = true;
     };
-  }, [id, neighbors]);
+  }, [id]);
 
   const index = neighbors.findIndex((entry) => entry.id === id);
   const prevItem = index > 0 ? neighbors[index - 1] : null;
   const nextItem = index >= 0 && index < neighbors.length - 1 ? neighbors[index + 1] : null;
 
+  // Fetch the rest of a partly loaded list shortly before reaching its end.
+  const reachedEnd = useRef(false);
+  const nearEnd = index >= 0 && index >= neighbors.length - LOAD_AHEAD;
+  useEffect(() => {
+    if (!nearEnd || !sequence?.loadMore || reachedEnd.current) return;
+    let cancelled = false;
+    sequence
+      .loadMore(neighbors.length)
+      .then((more) => {
+        if (cancelled) return;
+        const known = new Set(sequence.items.map((entry) => entry.id));
+        const added = more.filter((entry) => !known.has(entry.id));
+        if (added.length === 0) {
+          reachedEnd.current = true;
+          return;
+        }
+        // Kept on the sequence too, so it is still complete after a visit to the editor.
+        sequence.items = [...sequence.items, ...added];
+        setNeighbors(sequence.items);
+      })
+      // The photos already listed still work; the next step tries again.
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [nearEnd, neighbors.length, sequence]);
+
+  // Replaces the history entry, so closing returns to the list however far you stepped.
   const goTo = useCallback(
     (target: MediaItem | null) => {
-      if (target) navigate(`/media/${target.id}`);
+      if (target) navigate(`/media/${target.id}`, { replace: true });
     },
     [navigate],
   );
@@ -168,7 +201,7 @@ export function ViewerPage() {
     const onKey = (event: KeyboardEvent) => {
       // The album picker owns the keyboard while it is open.
       if (albumDialog) return;
-      if (matches(event, "edit") && id) navigate(`/media/${id}/edit`);
+      if (matches(event, "edit") && id) navigate(`/media/${id}/edit`, { replace: true });
       if (matches(event, "previous")) goTo(prevItem);
       if (matches(event, "next")) goTo(nextItem);
       if (matches(event, "close")) {
@@ -279,17 +312,12 @@ export function ViewerPage() {
     showToast(next ? "Added to Favorites" : "Removed from Favorites");
   };
 
-  const updateItem = (next: MediaItem) => {
-    setItem(next);
-    setNeighbors((prev) => prev.map((entry) => (entry.id === next.id ? next : entry)));
-  };
-
   const toggleHidden = async () => {
     if (!item) return;
     const isHidden = !item.isHidden;
     try {
       await setHidden(item.id, isHidden);
-      updateItem({ ...item, isHidden });
+      setItem({ ...item, isHidden });
       showToast(isHidden ? "Hidden. Find it in Collections › Hidden" : "Back in your library");
     } catch {
       showToast("Couldn’t change this photo");
@@ -301,7 +329,7 @@ export function ViewerPage() {
     const isArchived = !item.isArchived;
     try {
       await setArchived(item.id, isArchived);
-      updateItem({ ...item, isArchived });
+      setItem({ ...item, isArchived });
       showToast(isArchived ? "Archived. Find it in Collections › Archive" : "Back in your library");
     } catch {
       showToast("Couldn’t change this photo");
@@ -447,7 +475,7 @@ export function ViewerPage() {
         <div className="flex items-center gap-1.5">
           {item.mediaType === "image" && (
             <button
-              onClick={() => navigate(`/media/${item.id}/edit`)}
+              onClick={() => navigate(`/media/${item.id}/edit`, { replace: true })}
               className="rounded-xl border border-ink/[.3] bg-panel/60 p-2 text-ink-soft hover:text-honey hover:border-honey/40 transition"
               title="Edit (E)"
               aria-label="Edit photo"

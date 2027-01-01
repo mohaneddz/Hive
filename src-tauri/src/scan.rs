@@ -41,7 +41,7 @@ fn worker_count(files: usize) -> usize {
 }
 
 /// Lets the window and its web view win whenever they compete with a scan for a core.
-fn yield_to_ui() {
+pub fn yield_to_ui() {
     #[cfg(windows)]
     // SAFETY: both calls only affect the current thread and take no pointers from us.
     unsafe {

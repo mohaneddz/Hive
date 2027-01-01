@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import { GalleryChatPanel } from "@/components/chat/GalleryChatPanel";
 import { MediaCard } from "@/components/media/MediaCard";
+import { MediaSequence } from "@/components/media/MediaSequence";
 import { SavedSearchesPanel, type SavedSearch } from "@/components/search/SavedSearches";
 import { Button } from "@/components/ui/Button";
 import { useAiStatus } from "@/hooks/useAiStatus";
@@ -383,11 +384,13 @@ export function SearchPage() {
             </select>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-4 lg:grid-cols-3 2xl:grid-cols-4">
-            {items.map((item) => (
-              <MediaCard key={item.id} item={item} />
-            ))}
-          </div>
+          <MediaSequence items={items} loadMore={async (offset) => (await searchLibrary(requestFor(offset))).items}>
+            <div className="mt-3 grid grid-cols-2 gap-4 lg:grid-cols-3 2xl:grid-cols-4">
+              {items.map((item) => (
+                <MediaCard key={item.id} item={item} />
+              ))}
+            </div>
+          </MediaSequence>
           {items.length === 0 && (
             <div className="mt-12 rounded-3xl border border-dashed border-ink/[.15] p-12 text-center text-sm text-ink-muted">
               No results match those filters.

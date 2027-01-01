@@ -61,7 +61,7 @@ pub async fn download_llm_model(app: AppHandle, state: State<'_, AppState>) -> R
             }
         }
         Err(e) => {
-            jobs::fail_job(&conn, &job_id, &e.to_string());
+            jobs::fail_job(&app, &conn, &job_id, "download_llm_model", &e.to_string());
             Err(e.to_string())
         }
     }
@@ -85,7 +85,7 @@ const CHAT_PHOTO_LIMIT: usize = 8;
 const CATALOG: &str = "
     SELECT m.id, m.filename, COALESCE(m.taken_at_override, m.taken_at) AS taken_at,
            e.camera_make, e.camera_model, m.title, m.description, c.text AS caption,
-           (SELECT GROUP_CONCAT(DISTINCT t.tag) FROM tags t WHERE t.media_id = m.id) AS tags,
+           (SELECT GROUP_CONCAT(DISTINCT t.tag) FROM tags t WHERE t.media_id = m.id AND t.source != 'removed') AS tags,
            (SELECT GROUP_CONCAT(DISTINCT p.name)
               FROM faces f JOIN people p ON p.id = f.person_id WHERE f.media_id = m.id) AS people,
            COALESCE(area.name, city.name, region.name) AS place
@@ -255,7 +255,7 @@ pub async fn gallery_chat(app: AppHandle, state: State<'_, AppState>, message: S
 
     match &answer {
         Ok(_) => jobs::emit_progress(&app, &conn, &job_id, "gallery_chat", "completed", 1, 1, None),
-        Err(e) => jobs::fail_job(&conn, &job_id, e),
+        Err(e) => jobs::fail_job(&app, &conn, &job_id, "gallery_chat", e),
     }
 
     Ok(ChatResponse { answer: answer?, media_ids })

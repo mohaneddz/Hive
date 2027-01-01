@@ -1,13 +1,13 @@
-use crate::ai::AiState;
-use crate::{db, indexing, scan};
+use crate::enrich::Enricher;
+use crate::{indexing, scan};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::Emitter;
 use tauri_plugin_log::log;
 
 pub const EVENT_MEDIA_CHANGED: &str = "media:changed";
@@ -57,14 +57,12 @@ fn sort_changes(changes: HashMap<PathBuf, bool>) -> (Vec<PathBuf>, HashSet<PathB
 }
 
 fn index_batch(
-    app: &AppHandle,
-    db_path: &Path,
-    app_data_dir: &Path,
     folder_id: &str,
     root: &Path,
     changes: HashMap<PathBuf, bool>,
-    ai: &AiState,
+    enricher: &Enricher,
 ) {
+    let Enricher { app, db_path, app_data_dir, .. } = enricher;
     let (paths, gone) = sort_changes(changes);
     if !gone.is_empty() {
         // Before indexing, so a renamed file is recognised instead of added a second time.
@@ -91,21 +89,9 @@ fn index_batch(
         }
     };
 
-    // AI enrichment happens after the change event fires, same reasoning as
-    // scan_folder: thumbnails should show up immediately, not wait on CLIP/OCR.
-    let ai_ready = ai.clip.lock().unwrap().is_some() || ai.ocr.lock().unwrap().is_some();
-    if !ai_ready || outcome.indexed.is_empty() {
-        return;
+    if !outcome.indexed.is_empty() {
+        enricher.clone().request();
     }
-    let Ok(conn) = db::open(db_path) else { return };
-    for (media_id, path) in &outcome.indexed {
-        crate::commands::ai::try_embed_image(ai, &conn, media_id, path);
-        crate::commands::ai::try_extract_ocr_text(ai, &conn, media_id, path);
-        // Must follow embedding: tagging compares the image's CLIP
-        // vector against the tag vocabulary, so the vector has to exist.
-        crate::commands::tagging::try_auto_tag(ai, &conn, media_id);
-    }
-    let _ = app.emit(EVENT_MEDIA_CHANGED, folder_id);
 }
 
 pub struct WatcherRegistry {
@@ -123,12 +109,9 @@ impl Default for WatcherRegistry {
 impl WatcherRegistry {
     pub fn watch(
         &self,
-        app: AppHandle,
-        db_path: PathBuf,
-        app_data_dir: PathBuf,
+        enricher: Enricher,
         folder_id: String,
         folder_path: PathBuf,
-        ai: Arc<AiState>,
     ) -> anyhow::Result<()> {
         let (sender, receiver) = channel::<Change>();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -150,7 +133,7 @@ impl WatcherRegistry {
         let root = folder_path.clone();
         std::thread::spawn(move || {
             while let Some(changes) = next_batch(&receiver) {
-                index_batch(&app, &db_path, &app_data_dir, &fid, &root, changes, &ai);
+                index_batch(&fid, &root, changes, &enricher);
             }
         });
 

@@ -1,7 +1,7 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { Check, Eye, Heart, Maximize2, ShieldAlert, VideoIcon } from "lucide-react";
-import { Link } from "react-router-dom";
 
+import { MediaLink } from "@/components/media/MediaSequence";
 import { MediaThumb } from "@/components/media/MediaThumb";
 import { useNsfwPolicy } from "@/hooks/useNsfwPolicy";
 import { setFavorite } from "@/lib/tauri";
@@ -143,9 +143,9 @@ export const MediaCard = memo(function MediaCard({
           {frame}
         </button>
       ) : (
-        <Link to={`/media/${item.id}`} className="artwork-frame block aspect-square">
+        <MediaLink mediaId={item.id} className="artwork-frame block aspect-square">
           {frame}
-        </Link>
+        </MediaLink>
       )}
     </article>
   );

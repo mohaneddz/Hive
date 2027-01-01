@@ -1,6 +1,7 @@
 use crate::models::{ExifData, LibraryStats, MediaItem, MediaPage, PlaceCluster};
 use crate::state::AppState;
-use crate::{db, indexing, jobs, scan, thumbnails};
+use crate::enrich::Enricher;
+use crate::{db, indexing, jobs, maintenance, scan, thumbnails};
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_log::log;
@@ -87,7 +88,6 @@ struct Scanner {
     db_path: std::path::PathBuf,
     app_data_dir: std::path::PathBuf,
     cancelled_jobs: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    ai: std::sync::Arc<crate::ai::AiState>,
 }
 
 impl Scanner {
@@ -97,12 +97,11 @@ impl Scanner {
             db_path: state.db_path.clone(),
             app_data_dir: state.app_data_dir.clone(),
             cancelled_jobs: state.cancelled_jobs.clone(),
-            ai: state.ai.clone(),
         }
     }
 
     fn run(&self, folder_id: &str, folder_path: &str, job_id: &str) {
-        let Scanner { app, db_path, app_data_dir, cancelled_jobs, ai } = self;
+        let Scanner { app, db_path, app_data_dir, cancelled_jobs } = self;
         let Ok(conn) = db::open(db_path) else { return };
         let root = std::path::Path::new(folder_path);
         let was_cancelled = || cancelled_jobs.lock().unwrap().contains(job_id);
@@ -112,8 +111,7 @@ impl Scanner {
         };
         if !root.is_dir() {
             let message = format!("{folder_path} is not available");
-            jobs::fail_job(&conn, job_id, &message);
-            jobs::emit_progress(app, &conn, job_id, "scan_folder", "failed", 0, 0, Some(message));
+            jobs::fail_job(app, &conn, job_id, "scan_folder", &message);
             return;
         }
         jobs::emit_progress(app, &conn, job_id, "scan_folder", "running", 0, 0, Some("Finding media files".into()));
@@ -134,7 +132,6 @@ impl Scanner {
             Ok(false) => {}
             Err(error) => log::error!("could not clean up folder {folder_id}: {error:#}"),
         }
-        let ai_ready = ai.clip.lock().unwrap().is_some() || ai.ocr.lock().unwrap().is_some();
         let result = scan::index_paths(
             db_path, app_data_dir, folder_id, &paths, false, was_cancelled,
             |progress| {
@@ -157,44 +154,20 @@ impl Scanner {
             return;
         }
 
-        if let Some(error) = &outcome.first_error {
-            jobs::fail_job(&conn, job_id, error);
+        match &outcome.first_error {
+            Some(error) => jobs::fail_job(app, &conn, job_id, "scan_folder", error),
+            None => jobs::emit_progress(app, &conn, job_id, "scan_folder", "completed", processed, total, None),
         }
-        let status = if outcome.first_error.is_some() { "failed" } else { "completed" };
-        jobs::emit_progress(app, &conn, job_id, "scan_folder", status, processed, total, outcome.first_error);
-        let newly_indexed = outcome.indexed;
+    }
+}
 
-        // AI enrichment (CLIP embeddings + OCR) runs as its own job *after* the scan reports
-        // complete, so thumbnails show up immediately and indexing speed doesn't depend on
-        // whether the (much slower) AI models happen to be loaded. Only runs for models the
-        // user has already downloaded — no-op otherwise.
-        if ai_ready && !newly_indexed.is_empty() {
-            let enrich_job = jobs::create_job(&conn, "enrich_media").unwrap_or_default();
-            let enrich_total = newly_indexed.len() as i64;
-            for (i, (media_id, path)) in newly_indexed.iter().enumerate() {
-                if cancelled_jobs.lock().unwrap().remove(&enrich_job) {
-                    jobs::cancel_job(&conn, &enrich_job);
-                    jobs::emit_progress(app, &conn, &enrich_job, "enrich_media", "cancelled", i as i64, enrich_total, None);
-                    break;
-                }
-                crate::commands::ai::try_embed_image(ai, &conn, media_id, path);
-                crate::commands::ai::try_extract_ocr_text(ai, &conn, media_id, path);
-                // Must follow embedding: tagging compares the image's CLIP vector
-                // against the tag vocabulary, so the vector has to exist first.
-                crate::commands::tagging::try_auto_tag(ai, &conn, media_id);
-                jobs::emit_progress(
-                    app,
-                    &conn,
-                    &enrich_job,
-                    "enrich_media",
-                    "running",
-                    i as i64 + 1,
-                    enrich_total,
-                    None,
-                );
-            }
-            jobs::emit_progress(app, &conn, &enrich_job, "enrich_media", "completed", enrich_total, enrich_total, None);
-        }
+pub fn enricher(app: &AppHandle, state: &AppState) -> Enricher {
+    Enricher {
+        app: app.clone(),
+        db_path: state.db_path.clone(),
+        app_data_dir: state.app_data_dir.clone(),
+        cancelled_jobs: state.cancelled_jobs.clone(),
+        ai: state.ai.clone(),
     }
 }
 
@@ -213,8 +186,12 @@ pub fn scan_folder(
     };
 
     let scanner = Scanner::new(&app, &state);
+    let enricher = enricher(&app, &state);
     let started = job_id.clone();
-    tauri::async_runtime::spawn_blocking(move || scanner.run(&folder_id, &folder_path, &job_id));
+    tauri::async_runtime::spawn_blocking(move || {
+        scanner.run(&folder_id, &folder_path, &job_id);
+        enricher.request();
+    });
     Ok(started)
 }
 
@@ -222,7 +199,20 @@ pub fn scan_folder(
 /// Folders on a drive that is not connected are left alone.
 pub fn scan_watched_folders(app: &AppHandle, state: &AppState) {
     let scanner = Scanner::new(app, state);
+    let enricher = enricher(app, state);
     std::thread::spawn(move || {
+        let tidied = db::open(&scanner.db_path).map_err(anyhow::Error::from).and_then(|mut conn| {
+            maintenance::clean_leftovers(&conn, &scanner.app_data_dir)?;
+            maintenance::date_from_filenames(&mut conn)
+        });
+        match tidied {
+            Ok(true) => {
+                let _ = tauri::Emitter::emit(&scanner.app, "media:changed", "");
+            }
+            Ok(false) => {}
+            Err(error) => log::error!("startup cleanup failed: {error:#}"),
+        }
+
         let folders = || -> rusqlite::Result<Vec<(String, String)>> {
             db::open(&scanner.db_path)?
                 .prepare("SELECT id, path FROM folders WHERE is_watched = 1")?
@@ -240,6 +230,7 @@ pub fn scan_watched_folders(app: &AppHandle, state: &AppState) {
                 scanner.run(&folder_id, &folder_path, &job_id);
             }
         }
+        enricher.request();
     });
 }
 
@@ -259,7 +250,8 @@ pub fn scope_predicate(scope: Option<&str>) -> &'static str {
         "trash" => "is_trashed = 1",
         "hidden" => "is_trashed = 0 AND is_hidden = 1",
         "archive" => "is_trashed = 0 AND is_archived = 1",
-        "all" => "is_trashed = 0",
+        // Albums keep showing archived items, but never hidden ones.
+        "all" => "is_trashed = 0 AND is_hidden = 0",
         // The default library view hides everything the user filed away.
         _ => "is_trashed = 0 AND is_hidden = 0 AND is_archived = 0",
     }
