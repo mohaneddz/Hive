@@ -3,6 +3,7 @@ use crate::commands::media::row_to_media_item;
 use crate::jobs;
 use crate::models::MediaItem;
 use crate::state::AppState;
+use anyhow::Context;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -58,7 +59,10 @@ pub fn get_ai_status(state: State<'_, AppState>) -> Result<AiStatus, String> {
         .map_err(|e| e.to_string())?;
     let ocr_indexed_count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM media_fts WHERE ocr_text IS NOT NULL AND ocr_text != ''",
+            &format!(
+                "SELECT COUNT(*) FROM media_items m
+                 WHERE m.media_type = 'image' AND m.is_trashed = 0 AND NOT ({OCR_PENDING})"
+            ),
             [],
             |r| r.get(0),
         )
@@ -71,7 +75,7 @@ pub fn get_ai_status(state: State<'_, AppState>) -> Result<AiStatus, String> {
         )
         .map_err(|e| e.to_string())?;
     let people_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM people", [], |r| r.get(0))
+        .query_row("SELECT COUNT(DISTINCT person_id) FROM faces", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
 
     Ok(AiStatus {
@@ -141,7 +145,7 @@ pub async fn download_ai_models(app: AppHandle, state: State<'_, AppState>) -> R
             }
         }
         Err(e) => {
-            jobs::fail_job(&conn, &job_id, &e.to_string());
+            jobs::fail_job(&app, &conn, &job_id, "download_models", &e.to_string());
             Err(e.to_string())
         }
     }
@@ -226,14 +230,10 @@ fn store_embedding(conn: &Connection, media_id: &str, vector: &[f32]) -> rusqlit
     Ok(())
 }
 
-/// Embeds a single already-indexed image if the CLIP model is loaded. Silently does nothing
-/// otherwise — this is the "embed as we go" hook called from indexing and the file watcher.
-pub fn try_embed_image(ai: &crate::ai::AiState, conn: &Connection, media_id: &str, path: &std::path::Path) {
-    let mut guard = ai.clip.lock().unwrap();
-    let Some(model) = guard.as_mut() else { return };
-    if let Ok(vector) = model.embed_image(path) {
-        let _ = store_embedding(conn, media_id, &vector);
-    }
+/// Embeds one image with the loaded CLIP model.
+pub fn embed_image(ai: &crate::ai::AiState, conn: &Connection, media_id: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    let vector = ai.clip.lock().unwrap().as_mut().context("the CLIP model is not loaded")?.embed_image(path)?;
+    Ok(store_embedding(conn, media_id, &vector)?)
 }
 
 #[tauri::command]
@@ -271,13 +271,7 @@ pub async fn backfill_embeddings(app: AppHandle, state: State<'_, AppState>) -> 
                 return Ok(());
             }
 
-            let mut guard = ai.clip.lock().unwrap();
-            if let Some(model) = guard.as_mut() {
-                if let Ok(vector) = model.embed_image(std::path::Path::new(path)) {
-                    let _ = store_embedding(&conn, media_id, &vector);
-                }
-            }
-            drop(guard);
+            let _ = embed_image(&ai, &conn, media_id, std::path::Path::new(path));
 
             jobs::emit_progress(
                 &app,
@@ -339,7 +333,7 @@ pub async fn download_ocr_models(app: AppHandle, state: State<'_, AppState>) -> 
             }
         }
         Err(e) => {
-            jobs::fail_job(&conn, &job_id, &e.to_string());
+            jobs::fail_job(&app, &conn, &job_id, "download_ocr_models", &e.to_string());
             Err(e.to_string())
         }
     }
@@ -358,15 +352,18 @@ fn ensure_ocr_loaded(state: &State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs OCR on a single already-indexed image if the model is loaded, and feeds the result
-/// into the FTS index. Silently does nothing otherwise — the "OCR as we go" hook called from
-/// indexing and the file watcher, mirroring `try_embed_image`.
-pub fn try_extract_ocr_text(ai: &crate::ai::AiState, conn: &Connection, media_id: &str, path: &std::path::Path) {
-    let mut guard = ai.ocr.lock().unwrap();
-    let Some(model) = guard.as_mut() else { return };
-    if let Ok(text) = model.extract_text(path) {
-        let _ = crate::indexing::update_fts_ocr_text(conn, media_id, &text);
-    }
+/// Photos `m` whose text was not read yet. Earlier versions only kept the text itself, so any
+/// text counts as read.
+pub const OCR_PENDING: &str = "m.ocr_scanned = 0
+    AND m.id NOT IN (SELECT media_id FROM media_fts WHERE ocr_text != '')";
+
+/// Reads the text in one image with the loaded OCR model and makes it searchable.
+pub fn read_text(ai: &crate::ai::AiState, conn: &Connection, media_id: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    let text = ai.ocr.lock().unwrap().as_mut().context("the OCR model is not loaded")?.extract_text(path)?;
+    crate::indexing::update_fts_ocr_text(conn, media_id, &text)?;
+    // Most photos contain no text, so an empty result has to count as done.
+    conn.execute("UPDATE media_items SET ocr_scanned = 1 WHERE id = ?1", params![media_id])?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -383,12 +380,10 @@ pub async fn backfill_ocr(app: AppHandle, state: State<'_, AppState>) -> Result<
         let job_id = jobs::create_job(&conn, "ocr_backfill").map_err(|e| e.to_string())?;
 
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT m.id, m.path FROM media_items m
-                 JOIN media_fts f ON f.media_id = m.id
-                 WHERE m.media_type = 'image' AND m.is_trashed = 0
-                   AND (f.ocr_text IS NULL OR f.ocr_text = '')",
-            )
+                 WHERE m.media_type = 'image' AND m.is_trashed = 0 AND {OCR_PENDING}"
+            ))
             .map_err(|e| e.to_string())?;
         let pending: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -404,7 +399,7 @@ pub async fn backfill_ocr(app: AppHandle, state: State<'_, AppState>) -> Result<
                 jobs::emit_progress(&app, &conn, &job_id, "ocr_backfill", "cancelled", i as i64, total, None);
                 return Ok(());
             }
-            try_extract_ocr_text(&ai, &conn, media_id, std::path::Path::new(path));
+            let _ = read_text(&ai, &conn, media_id, std::path::Path::new(path));
             jobs::emit_progress(&app, &conn, &job_id, "ocr_backfill", "running", i as i64 + 1, total, None);
         }
 

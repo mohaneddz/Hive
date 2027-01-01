@@ -1,5 +1,5 @@
 use crate::models::{ExifData, MediaItem};
-use crate::{image_decode, thumbnails};
+use crate::{capture_date, image_decode, thumbnails, video};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -141,6 +141,7 @@ pub struct MediaFacts {
     mtime_ns: Option<i64>,
     width: Option<i64>,
     height: Option<i64>,
+    duration_ms: Option<i64>,
     phash: Option<String>,
     mime_type: String,
     exif: Option<ExifData>,
@@ -188,27 +189,37 @@ pub fn analyze(
         .and_then(|duration| i64::try_from(duration.as_nanos()).ok());
     let retry_decode = image_decode::requires_extended_decoder(path)
         && known.is_some_and(|file| file.missing_dimensions);
-    if !force_hash && !retry_decode && mtime_ns.is_some()
-        && known.is_some_and(|file| file.size == size && file.mtime_ns == mtime_ns)
-    {
+    // Videos indexed before Hive read their metadata, or while ffprobe was not installed.
+    let retry_probe = media_type == "video"
+        && known.is_some_and(|file| file.missing_dimensions)
+        && video::probe_available();
+    let same_stat = mtime_ns.is_some()
+        && known.is_some_and(|file| file.size == size && file.mtime_ns == mtime_ns);
+    if !force_hash && !retry_decode && !retry_probe && same_stat {
         return Ok(Analysis::Unchanged);
     }
 
-    let hash = hash_file(path)?;
+    let hash = match known {
+        Some(file) if retry_probe && same_stat && !force_hash => file.hash.clone(),
+        _ => hash_file(path)?,
+    };
     let same_file = known.is_some_and(|file| file.hash == hash);
     let decoded = if media_type == "image" && (!same_file || retry_decode) {
         image_decode::open_scaled(path, thumbnails::SIZE_MD.1).ok()
     } else {
         None
     };
-    if same_file && decoded.is_none() {
+    let clip = if media_type == "video" && (!same_file || retry_probe) { video::probe(path) } else { None };
+    if same_file && decoded.is_none() && clip.is_none() {
         return Ok(Analysis::Touched { size, mtime_ns });
     }
 
-    let (width, height) = match &decoded {
-        Some(scaled) => (Some(scaled.width as i64), Some(scaled.height as i64)),
-        None => (None, None),
+    let (width, height) = match (&decoded, &clip) {
+        (Some(scaled), _) => (Some(scaled.width as i64), Some(scaled.height as i64)),
+        (None, Some(clip)) => (Some(clip.width), Some(clip.height)),
+        (None, None) => (None, None),
     };
+    let duration_ms = clip.as_ref().and_then(|clip| clip.duration_ms);
     let preview = decoded.map(|scaled| scaled.image);
     // The hash only keeps an 8x8 gradient, so a small copy gives the same answer for much less work.
     let phash = preview.as_ref().map(|image| {
@@ -220,8 +231,12 @@ pub fn analyze(
     let (exif, taken_at) = match edited_from {
         Some(original) => (original.exif.clone(), original.taken_at.clone()),
         None if media_type == "image" => read_exif(path),
-        None => (None, None),
+        None => (None, clip.and_then(|clip| clip.taken_at)),
     };
+    // Apps and converters often strip metadata but keep the date in the name.
+    let taken_at = taken_at.or_else(|| {
+        path.file_name().and_then(|name| capture_date::from_filename(&name.to_string_lossy()))
+    });
 
     let timestamp = |time: std::io::Result<std::time::SystemTime>| {
         time.map(DateTime::<Utc>::from).unwrap_or_else(|_| Utc::now()).to_rfc3339()
@@ -234,6 +249,7 @@ pub fn analyze(
         mtime_ns,
         width,
         height,
+        duration_ms,
         phash,
         mime_type,
         exif,
@@ -260,10 +276,14 @@ pub fn store(
         Analysis::Changed(facts) => *facts,
     };
     let MediaFacts {
-        hash, media_type, size, mtime_ns, width, height, phash, mime_type, exif, taken_at,
+        hash, media_type, size, mtime_ns, width, height, duration_ms, phash, mime_type, exif, taken_at,
         created_at, modified_at, ..
     } = facts;
 
+    let previous_hash: Option<String> = conn
+        .prepare_cached("SELECT hash FROM media_items WHERE path = ?1")?
+        .query_row(params![path.to_string_lossy()], |row| row.get(0))
+        .optional()?;
     let indexed_at = Utc::now().to_rfc3339();
     let id = uuid::Uuid::new_v4().to_string();
     let filename = path
@@ -277,12 +297,12 @@ pub fn store(
             (id, folder_id, path, filename, hash, size, width, height, duration_ms,
              mime_type, media_type, taken_at, created_at, modified_at, indexed_at,
              is_favorite, is_trashed, phash, mtime_ns)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,?13,?14,0,0,?15,?16)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?17,?9,?10,?11,?12,?13,?14,0,0,?15,?16)
          ON CONFLICT(path) DO UPDATE SET
             hash=excluded.hash, size=excluded.size, width=excluded.width,
-            height=excluded.height, mime_type=excluded.mime_type,
+            height=excluded.height, duration_ms=excluded.duration_ms, mime_type=excluded.mime_type,
             media_type=excluded.media_type, taken_at=excluded.taken_at,
-            modified_at=excluded.modified_at, indexed_at=excluded.indexed_at,
+            modified_at=excluded.modified_at, indexed_at=CASE WHEN hash = excluded.hash THEN indexed_at ELSE excluded.indexed_at END,
             phash=excluded.phash, mtime_ns=excluded.mtime_ns",
     )?
     .execute(
@@ -303,6 +323,7 @@ pub fn store(
             indexed_at,
             phash,
             mtime_ns,
+            duration_ms,
         ],
     )?;
 
@@ -343,6 +364,9 @@ pub fn store(
     }
 
     upsert_fts(conn, &media_id, &filename, exif.as_ref(), is_new)?;
+    if previous_hash.is_some_and(|previous| previous != hash) {
+        forget_ai_results(conn, &media_id)?;
+    }
     if let Some(transaction) = transaction {
         transaction.commit()?;
     }
@@ -356,7 +380,7 @@ pub fn store(
         size,
         width,
         height,
-        duration_ms: None,
+        duration_ms,
         mime_type,
         media_type: media_type.to_string(),
         taken_at,
@@ -377,6 +401,22 @@ pub fn store(
         exif,
         thumbnail_path: None,
     }))
+}
+
+/// What the models saw was the old content. Faces stay, because they carry names and corrections
+/// the user made by hand.
+fn forget_ai_results(conn: &Connection, media_id: &str) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM embeddings WHERE media_id = ?1",
+        "DELETE FROM captions WHERE media_id = ?1",
+        "DELETE FROM tags WHERE media_id = ?1 AND source = 'auto'",
+        "UPDATE media_fts SET ocr_text = '' WHERE media_id = ?1",
+        "UPDATE media_items SET ocr_scanned = 0, blur_score = NULL, aesthetic_score = NULL, nsfw_score = NULL
+          WHERE id = ?1",
+    ] {
+        conn.execute(sql, params![media_id])?;
+    }
+    Ok(())
 }
 
 fn upsert_fts(
@@ -469,6 +509,64 @@ mod tests {
         assert_eq!(saved.exif.unwrap().gps_lon, Some(-12.5));
         let make: String = conn.query_row("SELECT camera_make FROM media_fts WHERE media_id = ?1", params![saved.id], |row| row.get(0)).unwrap();
         assert_eq!(make, "Test camera");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replaced_content_is_analysed_again_but_keeps_manual_work() {
+        let dir = std::env::temp_dir().join(format!("hive_reanalyse_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("IMG_20240627_231346.png");
+        let conn = crate::db::open(&dir.join("fixture.db")).unwrap();
+        conn.execute("INSERT INTO folders (id, path, name, added_at) VALUES ('f', 'f', 'f', 'x')", []).unwrap();
+        image::RgbImage::from_pixel(16, 16, image::Rgb([12, 34, 56])).save(&path).unwrap();
+        let item = index_file(&conn, "f", &path, false).unwrap().unwrap();
+        assert_eq!(item.taken_at.as_deref(), Some("2024-06-27 23:13:46"));
+        conn.execute_batch(&format!(
+            "INSERT INTO embeddings (media_id, model, dim, vector, created_at) VALUES ('{0}', 'm', 1, X'00', 'x');
+             INSERT INTO captions (media_id, text, model, created_at) VALUES ('{0}', 't', 'm', 'x');
+             INSERT INTO tags (id, media_id, tag, confidence, source, created_at)
+             VALUES ('1', '{0}', 'cat', 1, 'auto', 'x'), ('2', '{0}', 'mine', 1, 'manual', 'x');
+             UPDATE media_items SET ocr_scanned = 1, nsfw_score = 0.9;",
+            item.id
+        ))
+        .unwrap();
+        image::RgbImage::from_pixel(16, 16, image::Rgb([56, 34, 12])).save(&path).unwrap();
+        assert_eq!(index_file(&conn, "f", &path, true).unwrap().unwrap().id, item.id);
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM embeddings") + count("SELECT COUNT(*) FROM captions"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM tags WHERE tag = 'mine'"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM tags"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM media_items WHERE ocr_scanned = 0 AND nsfw_score IS NULL"), 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Needs ffmpeg and ffprobe: `cargo test -- --ignored indexing::tests`.
+    #[test]
+    #[ignore]
+    fn videos_indexed_without_metadata_get_it_on_the_next_scan() {
+        let dir = std::env::temp_dir().join(format!("hive_video_meta_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("RDT_20231120_150100.mp4");
+        let made = thumbnails::ffmpeg_command()
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let conn = crate::db::open(&dir.join("fixture.db")).unwrap();
+        conn.execute("INSERT INTO folders (id, path, name, added_at) VALUES ('f', 'f', 'f', 'x')", []).unwrap();
+        let item = index_file(&conn, "f", &path, false).unwrap().unwrap();
+        assert_eq!((item.width, item.height, item.duration_ms), (Some(320), Some(240), Some(2000)));
+        assert_eq!(item.taken_at.as_deref(), Some("2023-11-20 15:01:00"));
+
+        conn.execute("UPDATE media_items SET width = NULL, height = NULL, duration_ms = NULL, indexed_at = 'before'", []).unwrap();
+        assert_eq!(index_file(&conn, "f", &path, false).unwrap().unwrap().duration_ms, Some(2000));
+        let indexed_at: String = conn.query_row("SELECT indexed_at FROM media_items", [], |row| row.get(0)).unwrap();
+        assert_eq!(indexed_at, "before", "an old video must not show up as recently added");
+        assert!(index_file(&conn, "f", &path, false).unwrap().is_none());
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -5,7 +5,9 @@ use crate::ai::model_manager;
 use crate::ai::nsfw::NsfwModel;
 use crate::jobs;
 use crate::state::AppState;
-use rusqlite::params;
+use crate::models::NsfwPolicy;
+use anyhow::Context;
+use rusqlite::{params, Connection};
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
@@ -17,6 +19,22 @@ pub async fn download_nsfw_model(app: AppHandle, state: State<'_, AppState>) -> 
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Scores one image with the loaded model, and hides it if the user asked for that.
+pub fn score_image(
+    ai: &crate::ai::AiState,
+    conn: &Connection,
+    policy: &NsfwPolicy,
+    media_id: &str,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    let score = ai.nsfw.lock().unwrap().as_mut().context("the sensitive-content model is not loaded")?.score(path)?;
+    conn.execute("UPDATE media_items SET nsfw_score = ?1 WHERE id = ?2", params![score, media_id])?;
+    if policy.auto_hide && score >= policy.threshold {
+        conn.execute("UPDATE media_items SET is_hidden = 1 WHERE id = ?1 AND is_hidden = 0", params![media_id])?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -75,29 +93,8 @@ pub async fn backfill_nsfw(app: AppHandle, state: State<'_, AppState>) -> Result
                 return Ok(());
             }
 
-            let score = {
-                let mut guard = ai.nsfw.lock().unwrap();
-                let model = guard.as_mut().unwrap();
-                model.score(std::path::Path::new(path))
-            };
-
-            match score {
-                Ok(score) => {
-                    let _ = conn.execute(
-                        "UPDATE media_items SET nsfw_score = ?1 WHERE id = ?2",
-                        params![score, media_id],
-                    );
-                    // Only when the user asked for it. The score alone always
-                    // covers the photo in the grid, which is reversible; filing it
-                    // away is not something a guess should do uninvited.
-                    if policy.auto_hide && score >= policy.threshold {
-                        let _ = conn.execute(
-                            "UPDATE media_items SET is_hidden = 1 WHERE id = ?1 AND is_hidden = 0",
-                            params![media_id],
-                        );
-                    }
-                    scored += 1;
-                }
+            match score_image(&ai, &conn, &policy, media_id, std::path::Path::new(path)) {
+                Ok(()) => scored += 1,
                 Err(cause) => {
                     first_error.get_or_insert_with(|| cause.to_string());
                 }

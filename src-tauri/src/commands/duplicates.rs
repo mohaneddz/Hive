@@ -23,7 +23,7 @@ pub async fn scan_duplicates(app: AppHandle, state: State<'_, AppState>) -> Resu
 
     match &result {
         Ok(_) => jobs::emit_progress(&app, &conn, &job_id, "scan_duplicates", "completed", 1, 1, None),
-        Err(e) => jobs::fail_job(&conn, &job_id, e),
+        Err(e) => jobs::fail_job(&app, &conn, &job_id, "scan_duplicates", e),
     }
 
     result

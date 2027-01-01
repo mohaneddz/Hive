@@ -2,6 +2,7 @@ use crate::models::{Folder, FolderStats};
 use crate::state::AppState;
 use rusqlite::{params, OptionalExtension};
 use tauri::{AppHandle, State};
+use tauri_plugin_log::log;
 
 #[tauri::command]
 pub fn list_folders(state: State<'_, AppState>) -> Result<Vec<Folder>, String> {
@@ -100,12 +101,9 @@ pub fn set_folder_watched(
         state
             .watchers
             .watch(
-                app,
-                state.db_path.clone(),
-                state.app_data_dir.clone(),
+                crate::commands::media::enricher(&app, &state),
                 folder_id,
                 std::path::PathBuf::from(path),
-                state.ai.clone(),
             )
             .map_err(|e| e.to_string())?;
     } else {
@@ -151,12 +149,9 @@ pub fn add_watched_folder(
     state
         .watchers
         .watch(
-            app,
-            state.db_path.clone(),
-            state.app_data_dir.clone(),
+            crate::commands::media::enricher(&app, &state),
             folder_id.clone(),
             folder_path.to_path_buf(),
-            state.ai.clone(),
         )
         .map_err(|e| e.to_string())?;
 
@@ -175,5 +170,16 @@ pub fn remove_watched_folder(state: State<'_, AppState>, folder_id: String) -> R
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])
         .map_err(|e| e.to_string())?;
+    drop(conn);
+
+    let (db_path, app_data_dir) = (state.db_path.clone(), state.app_data_dir.clone());
+    std::thread::spawn(move || {
+        let cleaned = crate::db::open(&db_path)
+            .map_err(anyhow::Error::from)
+            .and_then(|conn| crate::maintenance::clean_leftovers(&conn, &app_data_dir));
+        if let Err(error) = cleaned {
+            log::error!("could not clean up after a removed folder: {error:#}");
+        }
+    });
     Ok(())
 }

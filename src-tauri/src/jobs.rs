@@ -43,12 +43,10 @@ pub fn emit_progress(
     );
 }
 
-pub fn fail_job(conn: &Connection, job_id: &str, error: &str) {
-    let now = chrono::Utc::now().to_rfc3339();
-    let _ = conn.execute(
-        "UPDATE jobs SET status = 'failed', error = ?1, updated_at = ?2 WHERE id = ?3",
-        params![error, now, job_id],
-    );
+/// Records a failure and tells the window, which otherwise shows the job as running forever.
+pub fn fail_job(app: &AppHandle, conn: &Connection, job_id: &str, kind: &str, error: &str) {
+    let _ = conn.execute("UPDATE jobs SET error = ?1 WHERE id = ?2", params![error, job_id]);
+    emit_progress(app, conn, job_id, kind, "failed", 0, 0, Some(error.to_string()));
 }
 
 pub fn cancel_job(conn: &Connection, job_id: &str) {

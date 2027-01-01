@@ -3,6 +3,7 @@ use crate::commands::media::row_to_media_item;
 use crate::jobs;
 use crate::models::{MediaItem, PersonSummary};
 use crate::state::AppState;
+use anyhow::Context;
 use rusqlite::{params, Connection};
 use tauri::{AppHandle, State};
 
@@ -53,7 +54,7 @@ pub async fn download_face_models(app: AppHandle, state: State<'_, AppState>) ->
             }
         }
         Err(e) => {
-            jobs::fail_job(&conn, &job_id, &e.to_string());
+            jobs::fail_job(&app, &conn, &job_id, "download_face_models", &e.to_string());
             Err(e.to_string())
         }
     }
@@ -98,23 +99,27 @@ fn find_matching_person(conn: &Connection, embedding: &[f32]) -> rusqlite::Resul
     Ok(best.filter(|(_, score)| *score >= SAME_PERSON_THRESHOLD).map(|(id, _)| id))
 }
 
-/// Detects, embeds, and clusters faces in a single already-indexed image if the face model is
-/// loaded. Silently does nothing otherwise — the "detect as we go" hook called from indexing
-/// and the file watcher, mirroring `try_embed_image`/`try_extract_ocr_text`.
-pub fn try_detect_faces(
+/// Detects, embeds and clusters the faces in one image with the loaded face model.
+pub fn detect_faces(
     ai: &crate::ai::AiState,
     app_data_dir: &std::path::Path,
     conn: &Connection,
     media_id: &str,
     path: &std::path::Path,
-) {
+) -> anyhow::Result<()> {
     let mut guard = ai.face.lock().unwrap();
-    let Some(model) = guard.as_mut() else { return };
-    let Ok(faces) = model.detect_faces(path) else { return };
+    let model = guard.as_mut().context("the face model is not loaded")?;
+    // A manual scan and background enrichment can both have this photo on their list.
+    let scanned: bool =
+        conn.query_row("SELECT face_scanned FROM media_items WHERE id = ?1", params![media_id], |r| r.get(0))?;
+    if scanned {
+        return Ok(());
+    }
+    let faces = model.detect_faces(path)?;
 
     let crop_dir = crop_dir(app_data_dir);
     let _ = std::fs::create_dir_all(&crop_dir);
-    let Ok(img) = crate::image_decode::open(path) else { return };
+    let img = crate::image_decode::open(path)?;
 
     for face in faces {
         let person_id = match find_matching_person(conn, &face.embedding) {
@@ -161,10 +166,8 @@ pub fn try_detect_faces(
         );
     }
 
-    let _ = conn.execute(
-        "UPDATE media_items SET face_scanned = 1 WHERE id = ?1",
-        params![media_id],
-    );
+    conn.execute("UPDATE media_items SET face_scanned = 1 WHERE id = ?1", params![media_id])?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -201,7 +204,7 @@ pub async fn backfill_faces(app: AppHandle, state: State<'_, AppState>) -> Resul
                 jobs::emit_progress(&app, &conn, &job_id, "face_backfill", "cancelled", i as i64, total, None);
                 return Ok(());
             }
-            try_detect_faces(&ai, &app_data_dir, &conn, media_id, std::path::Path::new(path));
+            let _ = detect_faces(&ai, &app_data_dir, &conn, media_id, std::path::Path::new(path));
             jobs::emit_progress(&app, &conn, &job_id, "face_backfill", "running", i as i64 + 1, total, None);
         }
 

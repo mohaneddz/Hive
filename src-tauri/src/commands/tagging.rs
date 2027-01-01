@@ -415,29 +415,18 @@ pub async fn backfill_tags(app: AppHandle, state: State<'_, AppState>) -> Result
     .map_err(|e| e.to_string())?
 }
 
-/// Tags a single image if it has a CLIP embedding. Called during indexing
-/// to tag images as they come in, mirroring `try_embed_image` / `try_extract_ocr_text`.
-pub fn try_auto_tag(
-    ai: &crate::ai::AiState,
-    conn: &Connection,
-    media_id: &str,
-) {
-    // Need the CLIP model for tag embeddings.
-    let mut guard = ai.clip.lock().unwrap();
-    let Some(model) = guard.as_mut() else { return };
+/// The embedded tag vocabulary. Empty when CLIP is not loaded. It takes one inference per tag, so
+/// compute it once and reuse it for every image.
+pub fn tag_vectors(ai: &crate::ai::AiState) -> Vec<(&'static str, Vec<f32>)> {
+    ai.clip.lock().unwrap().as_mut().map(compute_tag_embeddings).unwrap_or_default()
+}
 
-    // Read the image's existing CLIP embedding.
-    let vector_bytes: Vec<u8> = match conn.query_row(
+/// Tags one image by its stored CLIP embedding.
+pub fn auto_tag(conn: &Connection, media_id: &str, tag_vectors: &[(&str, Vec<f32>)]) -> anyhow::Result<()> {
+    let vector: Vec<u8> = conn.query_row(
         "SELECT vector FROM embeddings WHERE media_id = ?1",
         params![media_id],
-        |r| r.get(0),
-    ) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
-
-    let tag_embeds = compute_tag_embeddings(model);
-    let image_embed = bytes_to_vector(&vector_bytes);
-    let tags = tag_image(&image_embed, &tag_embeds);
-    let _ = store_tags(conn, media_id, &tags);
+        |row| row.get(0),
+    )?;
+    Ok(store_tags(conn, media_id, &tag_image(&bytes_to_vector(&vector), tag_vectors))?)
 }

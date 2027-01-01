@@ -138,11 +138,11 @@ fn rule_to_sql(rule: &SmartAlbumRule) -> Result<(String, Vec<Value>), String> {
 
     let (clause, binds): (String, Vec<Value>) = match (rule.kind.as_str(), operator) {
         ("tag", "is") => (
-            "m.id IN (SELECT media_id FROM tags WHERE tag = ?)".into(),
+            "m.id IN (SELECT media_id FROM tags WHERE tag = ? AND source != 'removed')".into(),
             vec![Value::Text(rule.value.clone())],
         ),
         ("tag", "contains") => (
-            "m.id IN (SELECT media_id FROM tags WHERE tag LIKE ? ESCAPE '\\')".into(),
+            "m.id IN (SELECT media_id FROM tags WHERE tag LIKE ? ESCAPE '\\' AND source != 'removed')".into(),
             vec![contains_pattern(&rule.value)],
         ),
         ("person", "is") => (
@@ -505,7 +505,7 @@ pub fn suggest_smart_albums(state: State<'_, AppState>) -> Result<Vec<SmartAlbum
         .prepare(
             "SELECT t.tag, COUNT(*) as cnt FROM tags t
              JOIN media_items m ON m.id = t.media_id
-             WHERE m.is_trashed = 0
+             WHERE m.is_trashed = 0 AND m.is_hidden = 0 AND t.source != 'removed'
              GROUP BY t.tag HAVING cnt >= 5
              ORDER BY cnt DESC LIMIT 10",
         )
@@ -665,7 +665,7 @@ mod tests {
                 taken_at TEXT, taken_at_override TEXT, created_at TEXT NOT NULL,
                 is_favorite INTEGER NOT NULL DEFAULT 0, is_trashed INTEGER NOT NULL DEFAULT 0,
                 is_hidden INTEGER NOT NULL DEFAULT 0, aesthetic_score REAL, blur_score REAL, nsfw_score REAL);
-             CREATE TABLE tags (media_id TEXT, tag TEXT, confidence REAL);
+             CREATE TABLE tags (media_id TEXT, tag TEXT, confidence REAL, source TEXT NOT NULL DEFAULT 'auto');
              CREATE TABLE captions (media_id TEXT, text TEXT);
              CREATE TABLE faces (media_id TEXT, person_id TEXT);
              CREATE TABLE exif_data (media_id TEXT, camera_model TEXT, gps_lat REAL, gps_lon REAL);
@@ -722,6 +722,14 @@ mod tests {
         // empty album with no way to ask for "either".
         assert!(run(&conn, &rules, MATCH_ALL).is_empty());
         assert_eq!(run(&conn, &rules, MATCH_ANY), ["blurry", "mountain", "sharp"]);
+    }
+
+    #[test]
+    fn a_tag_the_user_removed_no_longer_matches() {
+        let conn = memory_db();
+        conn.execute("UPDATE tags SET source = 'removed' WHERE media_id = 'blurry'", []).unwrap();
+        assert_eq!(run(&conn, &[rule("tag", "is", "beach")], MATCH_ALL), ["sharp"]);
+        assert_eq!(run(&conn, &[rule("tag", "contains", "bea")], MATCH_ALL), ["sharp"]);
     }
 
     #[test]

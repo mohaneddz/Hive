@@ -5,7 +5,8 @@ use crate::ai::captioning::CaptionModel;
 use crate::ai::model_manager;
 use crate::jobs;
 use crate::state::AppState;
-use rusqlite::params;
+use anyhow::Context;
+use rusqlite::{params, Connection};
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
@@ -17,6 +18,24 @@ pub async fn download_caption_model(app: AppHandle, state: State<'_, AppState>) 
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Captions one image with the loaded caption model.
+pub fn write_caption(
+    ai: &crate::ai::AiState,
+    conn: &Connection,
+    media_id: &str,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    let text = ai.caption.lock().unwrap().as_mut().context("the caption model is not loaded")?.caption(path)?;
+    conn.execute(
+        "INSERT INTO captions (media_id, text, model, created_at)
+         VALUES (?1, ?2, 'vit-gpt2', ?3)
+         ON CONFLICT(media_id) DO UPDATE SET
+            text = excluded.text, created_at = excluded.created_at",
+        params![media_id, text, chrono::Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -74,24 +93,8 @@ pub async fn backfill_captions(app: AppHandle, state: State<'_, AppState>) -> Re
                 return Ok(());
             }
 
-            let caption = {
-                let mut guard = ai.caption.lock().unwrap();
-                let model = guard.as_mut().unwrap();
-                model.caption(std::path::Path::new(path))
-            };
-
-            match caption {
-                Ok(text) => {
-                    let now = chrono::Utc::now().to_rfc3339();
-                    let _ = conn.execute(
-                        "INSERT INTO captions (media_id, text, model, created_at)
-                         VALUES (?1, ?2, 'vit-gpt2', ?3)
-                         ON CONFLICT(media_id) DO UPDATE SET
-                            text = excluded.text, created_at = excluded.created_at",
-                        params![media_id, text, now],
-                    );
-                    written += 1;
-                }
+            match write_caption(&ai, &conn, media_id, std::path::Path::new(path)) {
+                Ok(()) => written += 1,
                 Err(cause) => {
                     first_error.get_or_insert_with(|| cause.to_string());
                 }

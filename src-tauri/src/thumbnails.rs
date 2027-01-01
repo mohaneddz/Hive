@@ -120,11 +120,15 @@ pub fn generate_for_image(
     Ok(true)
 }
 
-/// An `ffmpeg` command that, on Windows, neither flashes a console window over the app nor
-/// competes with it for CPU.
 pub fn ffmpeg_command() -> std::process::Command {
+    tool_command("ffmpeg")
+}
+
+/// A command line tool that, on Windows, neither flashes a console window over the app nor
+/// competes with it for CPU.
+pub fn tool_command(program: &str) -> std::process::Command {
     #[allow(unused_mut)]
-    let mut command = std::process::Command::new("ffmpeg");
+    let mut command = std::process::Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
