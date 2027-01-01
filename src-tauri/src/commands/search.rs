@@ -23,7 +23,8 @@ pub struct SearchRequest {
 }
 
 fn filter_sql() -> &'static str {
-    "m.is_trashed = 0 AND m.is_hidden = 0 AND m.is_archived = 0
+    // Archived items leave the timeline but stay searchable; hidden ones do not.
+    "m.is_trashed = 0 AND m.is_hidden = 0
      AND (?1 IS NULL OR m.media_type = ?1)
      AND (?2 = 0 OR m.is_favorite = 1)
      AND (?3 IS NULL OR COALESCE(m.taken_at_override, m.taken_at, m.created_at) >= ?3)
@@ -64,16 +65,24 @@ fn order_sql(sort: &str, has_query: bool) -> &'static str {
     }
 }
 
-fn exact_search(conn: &Connection, request: &SearchRequest) -> Result<MediaPage, String> {
-    let terms = request
-        .query
-        .trim()
+/// Turns typed text into an FTS5 query that prefix-matches every word. Each word is quoted,
+/// because FTS5 otherwise reads `-`, `.`, `'` or brackets as query syntax and rejects the search.
+/// `None` when nothing searchable was typed.
+pub fn fts_query(text: &str) -> Option<String> {
+    let words: Vec<String> = text
         .split_whitespace()
-        .map(|word| word.replace('"', ""))
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>();
-    let has_query = !terms.is_empty();
-    let query = format!("{}*", terms.join("* "));
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .map(|word| format!("\"{}\"*", word.replace('"', "")))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+fn exact_search(conn: &Connection, request: &SearchRequest) -> Result<MediaPage, String> {
+    let query = fts_query(&request.query);
+    if query.is_none() && !request.query.trim().is_empty() {
+        return Ok(MediaPage { items: Vec::new(), total: 0 });
+    }
+    let has_query = query.is_some();
     let from = if has_query {
         "FROM media_fts JOIN media_items m ON m.id = media_fts.media_id LEFT JOIN exif_data e ON e.media_id = m.id"
     } else {
@@ -86,7 +95,7 @@ fn exact_search(conn: &Connection, request: &SearchRequest) -> Result<MediaPage,
     };
     let args = parameters(request);
     let mut values = args.to_vec();
-    if has_query {
+    if let Some(query) = query {
         values.push(rusqlite::types::Value::Text(query));
     }
     let total: i64 = conn
@@ -203,7 +212,7 @@ pub fn list_search_cameras(state: State<'_, AppState>) -> Result<Vec<String>, St
     let mut statement = conn.prepare(
         "SELECT DISTINCT TRIM(COALESCE(e.camera_make, '') || ' ' || COALESCE(e.camera_model, '')) AS camera
          FROM exif_data e JOIN media_items m ON m.id = e.media_id
-         WHERE m.is_trashed = 0 AND m.is_hidden = 0 AND m.is_archived = 0 AND camera != ''
+         WHERE m.is_trashed = 0 AND m.is_hidden = 0 AND camera != ''
          ORDER BY camera COLLATE NOCASE",
     ).map_err(|e| e.to_string())?;
     let cameras = statement
@@ -233,7 +242,32 @@ mod tests {
     use rusqlite::params;
 
     #[test]
-    fn exact_search_filters_before_paginating_and_excludes_private_items() {
+    fn punctuation_in_a_search_is_text_not_syntax() {
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO media_fts (media_id, filename) VALUES ('a', 'IMG-2021-003.jpg'), ('b', 'mom''s cake (edited).png');",
+        )
+        .unwrap();
+        let find = |text: &str| -> Vec<String> {
+            conn.prepare("SELECT media_id FROM media_fts WHERE media_fts MATCH ?1")
+                .unwrap()
+                .query_map([fts_query(text).unwrap()], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        for text in ["IMG-2021-003.jpg", "2021-00", "img", "003.jpg IMG"] {
+            assert_eq!(find(text), ["a"], "{text}");
+        }
+        for text in ["mom's", "(edited)", "\"cake", "cake - (edited)", "AND cake NOT"] {
+            let expected: &[&str] = if text.starts_with("AND") { &[] } else { &["b"] };
+            assert_eq!(find(text), expected, "{text}");
+        }
+        assert_eq!(fts_query(" - ' \" "), None);
+    }
+
+    #[test]
+    fn exact_search_filters_before_paginating_and_excludes_hidden_items() {
         let db_path =
             std::env::temp_dir().join(format!("hive_search_fixture_{}.db", uuid::Uuid::new_v4()));
         let conn = crate::db::open(&db_path).unwrap();
@@ -266,12 +300,12 @@ mod tests {
             offset: 0,
         };
         let first = exact_search(&conn, &request).unwrap();
-        assert_eq!(first.total, 228);
+        assert_eq!(first.total, 229);
         assert_eq!(first.items.len(), 100);
         assert!(first
             .items
             .iter()
-            .all(|item| !item.is_hidden && !item.is_archived));
+            .all(|item| !item.is_hidden));
         let second = exact_search(
             &conn,
             &SearchRequest {
