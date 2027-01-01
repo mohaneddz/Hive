@@ -13,11 +13,11 @@ mod watcher;
 
 use state::AppState;
 use tauri::Manager;
+use tauri_plugin_log::log;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -50,7 +50,10 @@ pub fn run() {
 
             // A restore staged during the previous session can only be applied
             // here, before anything opens the database.
-            commands::backup::take_pending_restore(&app_data_dir, &db_path)?;
+            // A failed restore leaves the current library in place, so Hive still opens.
+            if let Err(error) = commands::backup::take_pending_restore(&app_data_dir, &db_path) {
+                log::error!("could not apply the staged restore: {error}");
+            }
 
             let conn = db::open(&db_path)?;
 
@@ -102,6 +105,9 @@ pub fn run() {
                 cancelled_jobs: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
                 ai: ai_state,
             });
+
+            // Files can change while Hive is closed, and a scan may have been cut short.
+            commands::media::scan_watched_folders(app.handle(), &app.state::<AppState>());
 
             Ok(())
         })

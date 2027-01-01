@@ -253,7 +253,7 @@ fn query_smart_album(
     // would let an `any` album pull photos back out of the trash.
     let sql = format!(
         "SELECT m.id FROM media_items m
-         WHERE m.is_trashed = 0 AND ({})
+         WHERE m.is_trashed = 0 AND m.is_hidden = 0 AND ({})
          ORDER BY COALESCE(m.taken_at_override, m.taken_at, m.created_at) DESC
          LIMIT ?",
         clauses.join(separator)
@@ -664,7 +664,7 @@ mod tests {
                 id TEXT PRIMARY KEY, filename TEXT NOT NULL, media_type TEXT NOT NULL,
                 taken_at TEXT, taken_at_override TEXT, created_at TEXT NOT NULL,
                 is_favorite INTEGER NOT NULL DEFAULT 0, is_trashed INTEGER NOT NULL DEFAULT 0,
-                aesthetic_score REAL, blur_score REAL, nsfw_score REAL);
+                is_hidden INTEGER NOT NULL DEFAULT 0, aesthetic_score REAL, blur_score REAL, nsfw_score REAL);
              CREATE TABLE tags (media_id TEXT, tag TEXT, confidence REAL);
              CREATE TABLE captions (media_id TEXT, text TEXT);
              CREATE TABLE faces (media_id TEXT, person_id TEXT);
