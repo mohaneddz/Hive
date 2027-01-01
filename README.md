@@ -165,7 +165,7 @@ pnpm tauri dev    # Run the desktop app
 
 ## Data & Local AI
 
-- Hive preloads a local SQLite database (`hive.db`) via `tauri-plugin-sql`.
+- The library lives in a local SQLite database (`hive.db`) that only the Rust backend opens.
 - Every AI feature (semantic search, face recognition, duplicate detection, OCR, gallery chat) runs
   on-device — no photos or metadata leave the machine.
 - The Rust backend (`ort` for ONNX, `candle` for the chat LLM) does the real work; the frontend is a

@@ -27,11 +27,6 @@
       "assetProtocol": { "enable": true, "scope": [] }
     }
   },
-  "plugins": {
-    "sql": {
-      "preload": ["sqlite:hive.db"]
-    }
-  },
   "bundle": {
     "active": true,
     "targets": "all",
