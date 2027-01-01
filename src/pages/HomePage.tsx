@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowRight,
@@ -23,12 +22,14 @@ import { MediaThumb } from "@/components/media/MediaThumb";
 import { StatTile } from "@/components/ui/StatTile";
 import { PageError, PageSkeleton } from "@/components/ui/AsyncState";
 import { addWatchedFolder, getAestheticRanking, getMediaPage, getOnThisDay, isTauri, scanFolder } from "@/lib/tauri";
+import { useLibraryEvents } from "@/hooks/useLibraryEvents";
 import { useLibraryStats } from "@/hooks/useLibraryStats";
 import { useJobProgress } from "@/hooks/useJobProgress";
 import { GalleryPageHeader } from "@/pages/GalleryPageHeader";
 import { routes } from "@/config/routes";
 import type { MediaItem } from "@/types/media";
 import { formatBytes, formatCount, yearsAgo } from "@/utils/format";
+import { mergeItems } from "@/utils/mergeItems";
 
 const RECENT_COUNT = 12;
 const RAIL_COUNT = 8;
@@ -83,7 +84,6 @@ export function HomePage() {
       setLoading(false);
       return;
     }
-    setLoading(true);
     setFailure(null);
     try {
       const [recentPage, favoritePage, onThisDay, viewedPage, aestheticRanked] = await Promise.all([
@@ -93,13 +93,13 @@ export function HomePage() {
         getMediaPage({ limit: RAIL_COUNT, offset: 0, sort: "viewed" }),
         getAestheticRanking(RAIL_COUNT).catch(() => []),
       ]);
-      setRecent(recentPage.items);
-      setFavorites(favoritePage.items);
-      setMemories(onThisDay);
+      setRecent((prev) => mergeItems(prev, recentPage.items));
+      setFavorites((prev) => mergeItems(prev, favoritePage.items));
+      setMemories((prev) => mergeItems(prev, onThisDay));
       // "viewed" sorts NULLs last in SQLite DESC ordering, but a library with
       // nothing opened yet would still return rows — filter them out here.
-      setContinueViewing(viewedPage.items.filter((item) => item.lastViewedAt));
-      setTopAesthetic(aestheticRanked.map((r) => r.item));
+      setContinueViewing((prev) => mergeItems(prev, viewedPage.items.filter((item) => item.lastViewedAt)));
+      setTopAesthetic((prev) => mergeItems(prev, aestheticRanked.map((r) => r.item)));
     } catch (cause) {
       setFailure(String(cause));
     } finally {
@@ -111,13 +111,7 @@ export function HomePage() {
     void load();
   }, [load]);
 
-  useEffect(() => {
-    if (!isTauri()) return;
-    const unlisten = listen("media:changed", () => void load());
-    return () => {
-      void unlisten.then((dispose) => dispose());
-    };
-  }, [load]);
+  useLibraryEvents(["media:changed"], load);
 
   const chooseFolder = async () => {
     try {

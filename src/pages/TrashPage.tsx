@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { Check, RotateCcw, Trash2, Trash, VideoIcon, X } from "lucide-react";
 
@@ -7,10 +6,12 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageError, PageSkeleton } from "@/components/ui/AsyncState";
 import { MediaThumb } from "@/components/media/MediaThumb";
+import { useLibraryEvents } from "@/hooks/useLibraryEvents";
 import { deleteMediaPermanently, emptyTrash, getMediaPage, isTauri, setTrashed } from "@/lib/tauri";
 import { GalleryPageHeader } from "@/pages/GalleryPageHeader";
 import type { MediaItem } from "@/types/media";
 import { formatCount, relativeTime } from "@/utils/format";
+import { mergeItems } from "@/utils/mergeItems";
 
 const PAGE_SIZE = 60;
 
@@ -26,16 +27,22 @@ export function TrashPage() {
   const [selecting, setSelecting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
+  const loadedCount = useRef(0);
+  loadedCount.current = items.length;
+
   const load = useCallback(async () => {
     if (!isTauri()) {
       setLoading(false);
       return;
     }
-    setLoading(true);
     setFailure(null);
     try {
-      const page = await getMediaPage({ limit: PAGE_SIZE, offset: 0, scope: "trash" });
-      setItems(page.items);
+      const page = await getMediaPage({
+        limit: Math.max(PAGE_SIZE, loadedCount.current),
+        offset: 0,
+        scope: "trash",
+      });
+      setItems((prev) => mergeItems(prev, page.items));
       setTotal(page.total);
     } catch (cause) {
       setFailure(String(cause));
@@ -113,15 +120,7 @@ export function TrashPage() {
   }, [load]);
 
   // Trashing from the viewer emits this too, so the page stays in sync.
-  useEffect(() => {
-    if (!isTauri()) return;
-    const unlisten = listen("media:changed", () => {
-      void load();
-    });
-    return () => {
-      void unlisten.then((dispose) => dispose());
-    };
-  }, [load]);
+  useLibraryEvents(["media:changed"], load);
 
   const restore = async (item: MediaItem) => {
     setBusyId(item.id);

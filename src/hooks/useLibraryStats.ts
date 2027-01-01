@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 
+import { useLibraryEvents } from "@/hooks/useLibraryEvents";
 import { getLibraryStats, isTauri } from "@/lib/tauri";
 import type { LibraryStats } from "@/types/media";
 
@@ -24,15 +24,7 @@ export function useLibraryStats() {
     void refreshStats();
   }, [refreshStats]);
 
-  useEffect(() => {
-    if (!isTauri()) return;
-    const subscriptions = ["media:changed", "media:flagged"].map((event) =>
-      listen(event, () => void refreshStats()),
-    );
-    return () => {
-      subscriptions.forEach((subscription) => void subscription.then((dispose) => dispose()));
-    };
-  }, [refreshStats]);
+  useLibraryEvents(["media:changed", "media:flagged"], refreshStats);
 
   return { stats, refreshStats };
 }

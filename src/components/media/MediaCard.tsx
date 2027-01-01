@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { Check, Eye, Heart, Maximize2, ShieldAlert, VideoIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 
@@ -9,7 +9,8 @@ import type { MediaItem } from "@/types/media";
 import { cn } from "@/utils/cn";
 import { formatDuration } from "@/utils/format";
 
-export function MediaCard({
+/** Memoized: a grid re-renders on every library refresh, but most of its items are unchanged. */
+export const MediaCard = memo(function MediaCard({
   item,
   onFavoriteChange,
   selected,
@@ -148,4 +149,4 @@ export function MediaCard({
       )}
     </article>
   );
-}
+});
