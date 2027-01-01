@@ -44,8 +44,9 @@ Built with **Tauri, React, TypeScript, Tailwind CSS, SQLite, and a local ONNX/Ca
 - **Trash** — restore, permanently delete, or empty
 - **Gallery chat** — a local LLM (Qwen2.5-1.5B-Instruct GGUF via `candle`, pure Rust) answers questions
   using filenames, dates, camera metadata, OCR, captions, tags, recognized people, and cached place names
-- **Optional AI enrichment** — auto-tags, captions, aesthetic ranking, best-photo selection, and
-  sensitive-content filtering run locally after their models are downloaded
+- **Optional AI enrichment** — auto-tags, text recognition, faces, captions, and sensitive-content
+  filtering run on new photos in the background once their models are downloaded. Aesthetic ranking
+  and best-photo selection run on demand
 - **Explorer** — a real drive/folder browser to pick and watch folders, with incremental reindexing on
   file changes
 - AI models are downloaded on demand from Settings; enrichment runs locally after download
@@ -139,7 +140,7 @@ src-tauri/
 - pnpm
 - Rust toolchain
 - Tauri system dependencies for your operating system
-- `ffmpeg` on PATH (optional). It enables video thumbnails and compression, AVIF decoding in the Rust
+- `ffmpeg` and `ffprobe` on PATH (optional). They enable video duration, size and capture date, video thumbnails and compression, AVIF decoding in the Rust
   media tools, and a fallback for some files the built-in HEIC and RAW decoders cannot read.
 
 ### Install and run
