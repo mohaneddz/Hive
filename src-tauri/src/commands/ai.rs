@@ -37,13 +37,13 @@ pub struct AiStatus {
 #[tauri::command]
 pub fn get_ai_status(state: State<'_, AppState>) -> Result<AiStatus, String> {
     let models_ready = model_manager::clip_models_ready(&state.app_data_dir);
-    let model_loaded = state.ai.clip.lock().unwrap().is_some();
+    let model_loaded = crate::ai::is_loaded(&state.ai.clip);
     let ocr_models_ready = model_manager::ocr_models_ready(&state.app_data_dir);
-    let ocr_model_loaded = state.ai.ocr.lock().unwrap().is_some();
+    let ocr_model_loaded = crate::ai::is_loaded(&state.ai.ocr);
     let face_models_ready = model_manager::face_models_ready(&state.app_data_dir);
-    let face_model_loaded = state.ai.face.lock().unwrap().is_some();
+    let face_model_loaded = crate::ai::is_loaded(&state.ai.face);
     let llm_models_ready = model_manager::llm_models_ready(&state.app_data_dir);
-    let llm_model_loaded = state.ai.llm.lock().unwrap().is_some();
+    let llm_model_loaded = crate::ai::is_loaded(&state.ai.llm);
 
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let embedded_count: i64 = conn
@@ -89,9 +89,9 @@ pub fn get_ai_status(state: State<'_, AppState>) -> Result<AiStatus, String> {
         ocr_model_loaded,
         ocr_indexed_count,
         nsfw_models_ready: model_manager::nsfw_models_ready(&state.app_data_dir),
-        nsfw_model_loaded: state.ai.nsfw.lock().unwrap().is_some(),
+        nsfw_model_loaded: crate::ai::is_loaded(&state.ai.nsfw),
         caption_models_ready: model_manager::caption_models_ready(&state.app_data_dir),
-        caption_model_loaded: state.ai.caption.lock().unwrap().is_some(),
+        caption_model_loaded: crate::ai::is_loaded(&state.ai.caption),
     })
 }
 

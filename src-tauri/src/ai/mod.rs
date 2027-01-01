@@ -8,7 +8,7 @@ pub mod model_manager;
 pub mod nsfw;
 pub mod ocr;
 
-use std::sync::{atomic::{AtomicU64, Ordering}, Mutex};
+use std::sync::{atomic::{AtomicU64, Ordering}, Mutex, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use captioning::CaptionModel;
@@ -22,6 +22,20 @@ use ocr::OcrModel;
 ///
 /// Aesthetic scoring is absent on purpose: it is a linear layer over a CLIP
 /// embedding, so there is no session to keep alive.
+/// Decode size for the models that look at 224px inputs. Decoding at full size took many times
+/// longer than running the model.
+const PREVIEW_SIZE: u32 = 800;
+
+/// Whether a model is in memory. Never waits: a job holds the lock for a whole inference, and
+/// blocking on it froze the window.
+pub fn is_loaded<T>(model: &Mutex<Option<T>>) -> bool {
+    match model.try_lock() {
+        Ok(guard) => guard.is_some(),
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Poisoned(_)) => false,
+    }
+}
+
 pub struct AiState {
     pub clip: Mutex<Option<ClipModel>>,
     pub ocr: Mutex<Option<OcrModel>>,
