@@ -11,8 +11,8 @@
 | Grid loading | Requests scoped thumbnail URLs near the viewport. The WebView reads and caches the assets. |
 | Viewer | Streams standard image and video originals via the asset protocol. TIFF, HEIC, and RAW use cached JPEG previews up to 4096 pixels. The operating system WebView supplies video and AVIF codecs. |
 | Editor | Previews the image and saves changes from a full-resolution decode. HEIC, HEIF, and camera RAW edits save as JPEG copies. Hive retains the source's indexed capture date, camera fields, and GPS on edits. |
-| AI and quality | CLIP, OCR, face recognition, captions, sensitive-content classification, and sharpness use the same image decoder as indexing. Each pass still decodes independently. Duplicate detection uses the perceptual hash stored at indexing time. |
-| Background AI | After startup, a scan or a file change, every downloaded model runs over the photos it has not seen: search vectors and tags, text, faces, captions, sensitive content. One model is in memory at a time. Unfinished work continues at the next start. Replacing a file clears its old results, except faces. |
+| AI and quality | CLIP, OCR, face recognition, captions, sensitive-content classification, and sharpness use the same image decoder as indexing. Each pass still decodes independently: at 800 pixels for CLIP, captions and sensitive content, and at 3200 pixels for OCR and faces. Duplicate detection uses the perceptual hash stored at indexing time. |
+| Background AI | After startup, a scan or a file change, every downloaded model runs over the photos it has not seen: search vectors and tags, text, faces, captions, sensitive content. One model is in memory at a time. Unfinished work continues at the next start. Settings has a switch to turn it off, which also stops a run in progress. Replacing a file clears its old results, except faces. |
 | Batch tools | Image conversion and compression use the shared decoder. Video compression uses system FFmpeg. |
 | Cache | The cache limit counts thumbnail and preview files. The WebView manages its own asset requests. |
 
